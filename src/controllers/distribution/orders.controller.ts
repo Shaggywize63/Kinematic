@@ -60,6 +60,49 @@ function adminOrderAutoApproves(user: { role?: string | null; client_id?: string
     && clientAutoApprovesAdminSales(user.client_id);
 }
 
+// Clients where a Book Order may carry ad-hoc CUSTOM line items (a typed product
+// name + manual price + qty + GST%, NOT resolved from the catalogue/price list)
+// and/or a typed-in dealer name. Vanrakshak by default; extend via
+// CUSTOM_ORDER_CLIENT_IDS (comma-separated UUIDs). Every other tenant keeps the
+// catalogue-only order flow unchanged.
+const CUSTOM_ORDER_CLIENT_IDS = new Set<string>(
+  [VANRAKSHAK_CLIENT_ID, ...(process.env.CUSTOM_ORDER_CLIENT_IDS || '').split(',')]
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+/** True when this client may add custom/ad-hoc order lines + typed dealers. */
+export function clientAllowsCustomOrders(clientId?: string | null): boolean {
+  return !!clientId && CUSTOM_ORDER_CLIENT_IDS.has(String(clientId).toLowerCase());
+}
+
+/**
+ * Resolve a dealer the rep typed by NAME to a distributor id — reusing an
+ * existing dealer of the same name (so dealer reporting/stock stay linked) or
+ * creating a lightweight one. Only used for custom-order-enabled clients.
+ * `distributors.code` is NOT NULL + unique per org, so a created dealer gets a
+ * generated code.
+ */
+async function resolveOrCreateDealer(
+  user: { org_id: string; client_id?: string | null; id: string },
+  dealerName: string,
+): Promise<{ id: string } | { error: string }> {
+  const name = dealerName.trim();
+  if (!name) return { error: 'Dealer name is empty' };
+  let q = supabaseAdmin.from('distributors').select('id')
+    .eq('org_id', user.org_id).ilike('name', name).eq('is_active', true);
+  if (user.client_id) q = q.eq('client_id', user.client_id);
+  const { data: existing } = await q.order('created_at', { ascending: true }).limit(1).maybeSingle();
+  if (existing?.id) return { id: existing.id };
+  const code = `DLR-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1000)}`;
+  const { data: created, error } = await supabaseAdmin.from('distributors').insert({
+    org_id: user.org_id, client_id: user.client_id ?? null, name, code,
+    customer_class: 'distributor', is_active: true, created_by: user.id,
+  }).select('id').single();
+  if (error || !created) return { error: error?.message || 'Could not create dealer' };
+  return { id: created.id };
+}
+
 /**
  * Resolve who an order is booked for. A field_executive is always themselves.
  * An admin/supervisor/client may pass `salesman_id` to assign the order to a
@@ -90,6 +133,17 @@ const lineSchema = z.object({
   uom: z.string().optional(),
 });
 
+// Ad-hoc / custom line: a typed product name + manual price + qty + GST%, not
+// resolved from the catalogue. GST is applied on the manual price (intra-state →
+// CGST+SGST, inter-state → IGST), matching the catalogue lines' tax treatment.
+const customLineSchema = z.object({
+  product_name: z.string().trim().min(1).max(200),
+  qty: z.number().int().positive(),
+  unit_price: z.number().nonnegative(),
+  gst_rate: z.number().min(0).max(100).default(0),
+  uom: z.string().max(20).optional(),
+});
+
 const orderInputSchema = z.object({
   // Either an outlet (retail/beat model) or a distributor (dealer-direct model,
   // e.g. Solar Seeds) must be supplied. A dealer-direct order carries no outlet;
@@ -101,13 +155,22 @@ const orderInputSchema = z.object({
   // Admin/dashboard only: assign the order to a field user. Ignored (self) for a
   // field_executive. Validated in resolveAssignee().
   salesman_id: z.string().uuid().optional(),
-  items: z.array(lineSchema).min(1).max(200),
+  items: z.array(lineSchema).max(200).default([]),
+  // Ad-hoc custom lines (custom-order-enabled clients only). Merged into the
+  // order alongside any catalogue `items`.
+  custom_items: z.array(customLineSchema).max(200).optional(),
+  // Dealer typed by name instead of picking an existing distributor
+  // (custom-order-enabled clients only); resolved/created server-side.
+  dealer_name: z.string().trim().max(200).optional(),
   gps: z.object({ lat: z.number(), lng: z.number() }).optional(),
   notes: z.string().max(500).optional(),
   client_total: z.number().optional(),
-}).refine((d) => Boolean(d.outlet_id || d.distributor_id), {
-  message: 'Either outlet_id or distributor_id is required',
-  path: ['outlet_id'],
+}).refine((d) => Boolean(d.outlet_id || d.distributor_id || (d.dealer_name && d.dealer_name.trim())), {
+  message: 'A dealer is required (outlet, distributor, or dealer name)',
+  path: ['distributor_id'],
+}).refine((d) => (d.items?.length || 0) + (d.custom_items?.length || 0) >= 1, {
+  message: 'At least one item (catalogue or custom) is required',
+  path: ['items'],
 });
 
 // ── List + detail (admin/dashboard) ─────────────────────────────────────────
@@ -522,9 +585,26 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     return created(res, order, 'Order placed (Demo)');
   }
 
+  // Custom-order feature gate (a typed dealer and/or ad-hoc custom line items).
+  const wantsCustom = Boolean(parsed.data.dealer_name && parsed.data.dealer_name.trim())
+    || (parsed.data.custom_items?.length ?? 0) > 0;
+  if (wantsCustom && !clientAllowsCustomOrders(user.client_id)) {
+    return badRequest(res, 'Custom orders (typed dealer / ad-hoc items) are not enabled for this client');
+  }
+
+  // A rep may type a dealer name instead of picking a distributor: resolve it to
+  // an existing dealer of that name or create a lightweight one (keeps dealer
+  // reporting linked). Only reached for custom-order-enabled clients.
+  let distributorId = parsed.data.distributor_id;
+  if (!distributorId && !parsed.data.outlet_id && parsed.data.dealer_name?.trim()) {
+    const dealer = await resolveOrCreateDealer(user, parsed.data.dealer_name);
+    if ('error' in dealer) return badRequest(res, dealer.error);
+    distributorId = dealer.id;
+  }
+
   let ctx; let priced; let schemeOut;
   try {
-    ctx = await buildPriceContext(user, parsed.data.outlet_id, parsed.data.distributor_id);
+    ctx = await buildPriceContext(user, parsed.data.outlet_id, distributorId);
     const items = parsed.data.items as CartLineInput[];
     priced = await priceCart(items, {
       org_id: user.org_id,
@@ -550,6 +630,44 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
   } catch (e: any) {
     if (e instanceof PricerError) return conflict(res, `${e.code}: ${e.message}`);
     throw e;
+  }
+
+  // ── Ad-hoc / custom line items ──────────────────────────────────────────────
+  // Typed product name + manual price + qty + GST%. GST is applied on the manual
+  // price with the same intra/inter-state split the catalogue lines use. These
+  // carry no sku_id, so they are never price-list priced and never deduct stock.
+  const customItemRows: Array<Record<string, unknown>> = [];
+  const rawCustom = parsed.data.custom_items ?? [];
+  if (rawCustom.length > 0) {
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const intra = priced.intra_state !== false; // default intra-state (CGST+SGST)
+    let lineNo = Array.isArray(priced.lines) ? priced.lines.length : 0;
+    let addTaxable = 0, addCgst = 0, addSgst = 0, addIgst = 0, addTotal = 0;
+    for (const c of rawCustom) {
+      const taxable = r2(c.unit_price * c.qty);
+      const rate = c.gst_rate || 0;
+      const taxAmt = r2(taxable * rate / 100);
+      const cgst = intra ? r2(taxAmt / 2) : 0;
+      const sgst = intra ? r2(taxAmt - cgst) : 0; // keep cgst+sgst == taxAmt exactly
+      const igst = intra ? 0 : taxAmt;
+      const total = r2(taxable + cgst + sgst + igst);
+      lineNo += 1;
+      customItemRows.push({
+        sku_id: null, sku_name: c.product_name, sku_code: null, hsn_code: null,
+        qty: c.qty, uom: c.uom || 'PCS', pack_size: 1, unit_price: c.unit_price, mrp: 0,
+        discount_pct: 0, discount_amt: 0, scheme_id: null, scheme_version: null,
+        is_free_good: false, taxable_value: taxable, gst_rate: rate,
+        cgst, sgst, igst, cess: 0, total, price_list_version: 0, line_no: lineNo,
+        is_custom: true,
+      });
+      addTaxable += taxable; addCgst += cgst; addSgst += sgst; addIgst += igst; addTotal += total;
+    }
+    priced.totals.subtotal = r2(priced.totals.subtotal + addTaxable);
+    priced.totals.taxable_value = r2(priced.totals.taxable_value + addTaxable);
+    priced.totals.cgst = r2(priced.totals.cgst + addCgst);
+    priced.totals.sgst = r2(priced.totals.sgst + addSgst);
+    priced.totals.igst = r2(priced.totals.igst + addIgst);
+    priced.totals.grand_total = r2(priced.totals.grand_total + addTotal);
   }
 
   // Anti-tamper: client total must match server within ₹0.01.
@@ -678,7 +796,10 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     price_list_version: l.price_list_version,
     line_no: l.line_no,
   }));
-  const { error: itemsErr } = await supabaseAdmin.from('order_items').insert(itemRows);
+  // Append any ad-hoc custom lines (typed product + manual price), stamped with
+  // this order's id. They already carry the full order_items column shape.
+  const allItemRows = [...itemRows, ...customItemRows.map((c) => ({ ...c, order_id: order.id }))];
+  const { error: itemsErr } = await supabaseAdmin.from('order_items').insert(allItemRows);
   if (itemsErr) return badRequest(res, itemsErr.message);
 
   // Persist scheme application proof (one row per applied scheme).
