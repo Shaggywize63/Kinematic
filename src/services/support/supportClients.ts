@@ -91,7 +91,7 @@ export async function listSupportClients(db: SupabaseClient, fallbackProject: st
     }
   }
 
-  const out = live.map((c) => {
+  const out: SupportClient[] = live.map((c) => {
     const fromRecord = isEmail(c.email);
     const admin = (adminsByClient.get(c.id) ?? []).find((a) => isEmail(a.email));
     const email = fromRecord ? clean(c.email) : admin ? clean(admin.email) : null;
