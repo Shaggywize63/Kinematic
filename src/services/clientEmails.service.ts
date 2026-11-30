@@ -16,30 +16,12 @@
  * and turns off link tracking so the sign-in / invoice links stay real.
  */
 import { sendEmail } from './crm/emails.service';
-import { dashboardBase, publicDocUrl } from './finance/share';
-
-// ── Brand tokens (BRAND.md) ──────────────────────────────────────────────────
-const RED = '#D01E2C';
-const INK = '#0A0E1A';
-const NAVY = '#0E1A2E';
-const STONE = '#FAFAFB';
-const PAPER = '#FFFFFF';
-const RULE = '#E4E6EB';
-const DIM = '#55657D';
-const MUTE = '#7A8BA0';
-const REDWASH = '#FBE7E9';
-
-const FONT_HEAD = "'Manrope','Segoe UI',Arial,sans-serif";
-const FONT_BODY = "'Inter',-apple-system,'Segoe UI',Roboto,Arial,sans-serif";
-const FONT_MONO = "'JetBrains Mono','SF Mono',Consolas,monospace";
-const FONT_LINK = 'https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600&display=swap';
-
-const asset = (name: string) => `${dashboardBase()}/email/${name}`;
-
-function esc(s: string): string {
-  return String(s).replace(/[&<>"']/g, (c) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
-}
+import { publicDocUrl } from './finance/share';
+import {
+  RED, INK, NAVY, STONE, PAPER, RULE, DIM, MUTE, REDWASH,
+  FONT_HEAD, FONT_BODY, FONT_MONO,
+  asset, brandBase as dashboardBase, esc, shell, h1, p, button, kiniHero,
+} from './emailBrand';
 
 /** ₹ with Indian digit grouping; no decimals when whole. */
 export function inr(n: number): string {
@@ -55,57 +37,6 @@ function fmtDate(iso?: string | null): string {
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
-/** Red, bulletproof-ish CTA. */
-function button(href: string, label: string): string {
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 6px;"><tr>
-    <td align="center" bgcolor="${RED}" style="border-radius:12px;">
-      <a href="${esc(href)}" target="_blank" style="display:inline-block;padding:14px 30px;font-family:${FONT_HEAD};font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:12px;">${esc(label)} &rarr;</a>
-    </td></tr></table>`;
-}
-
-/** KINI mascot beside a speech bubble — the friendly opener on both emails. */
-function kiniHero(bubbleHtml: string): string {
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 22px;"><tr>
-      <td valign="top" width="92" style="padding-right:14px;">
-        <img src="${asset('kini.png')}" width="78" height="78" alt="KINI, the Kinematic robot" style="display:block;border:0;outline:none;width:78px;height:78px;">
-      </td>
-      <td valign="middle">
-        <div style="position:relative;background:${STONE};border:1px solid ${RULE};border-radius:4px 14px 14px 14px;padding:12px 16px;font-family:${FONT_BODY};font-size:14.5px;line-height:1.5;color:${INK};">
-          ${bubbleHtml}
-        </div>
-      </td>
-    </tr></table>`;
-}
-
-/** Full email shell: stone canvas, white card, logo header, eyebrow, body, footer. */
-function shell(o: { title: string; preheader: string; eyebrow: string; bodyHtml: string }): string {
-  return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light only"><title>${esc(o.title)}</title>
-<link rel="stylesheet" href="${FONT_LINK}"></head>
-<body style="margin:0;padding:0;background:${STONE};">
-<span style="display:none!important;opacity:0;color:${STONE};font-size:1px;line-height:1px;max-height:0;max-width:0;overflow:hidden;">${esc(o.preheader)}</span>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${STONE};padding:28px 12px;">
-  <tr><td align="center">
-    <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:100%;background:${PAPER};border:1px solid ${RULE};border-radius:20px;overflow:hidden;">
-      <tr><td style="padding:28px 34px 0;">
-        <img src="${asset('kinematic-logo.png')}" height="30" alt="Kinematic" style="display:block;border:0;outline:none;height:30px;width:auto;">
-      </td></tr>
-      <tr><td style="padding:22px 34px 4px;">
-        <div style="font-family:${FONT_MONO};font-size:11px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:${RED};">${esc(o.eyebrow)}</div>
-      </td></tr>
-      <tr><td style="padding:4px 34px 8px;">${o.bodyHtml}</td></tr>
-      <tr><td style="padding:20px 34px 28px;border-top:1px solid ${RULE};">
-        <p style="margin:0;font-family:${FONT_BODY};font-size:12px;line-height:1.6;color:${MUTE};">You're receiving this because you manage a Kinematic account. Replies reach a real human on our team.</p>
-      </td></tr>
-    </table>
-    <p style="margin:16px 0 0;font-family:${FONT_MONO};font-size:10.5px;letter-spacing:0.5px;color:#9AA7B8;">&copy; ${new Date().getUTCFullYear()} KINEMATIC &middot; SENT BY KINI &#129302;</p>
-  </td></tr>
-</table></body></html>`;
-}
-
-const h1 = (text: string) => `<h1 style="margin:0 0 12px;font-family:${FONT_HEAD};font-size:25px;line-height:1.2;font-weight:800;letter-spacing:-0.5px;color:${INK};">${text}</h1>`;
-const p = (html: string) => `<p style="margin:0 0 14px;font-family:${FONT_BODY};font-size:15px;line-height:1.65;font-weight:400;color:#2A3341;">${html}</p>`;
 
 // ── Welcome ──────────────────────────────────────────────────────────────────
 export interface WelcomeData {

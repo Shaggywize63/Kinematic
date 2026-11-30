@@ -3,7 +3,7 @@ jest.mock('../src/services/crm/emails.service', () => ({
 }));
 
 import { sendEmail } from '../src/services/crm/emails.service';
-import { emailCustomer, subjectFor, istStamp, ticketUrl } from '../src/services/support/supportEmail';
+import { emailCustomer, renderSupportEmail, subjectFor, istStamp, ticketUrl } from '../src/services/support/supportEmail';
 import type { Ticket } from '../src/services/support/supportTickets.service';
 
 /**
@@ -35,6 +35,40 @@ describe('subjects', () => {
     expect(subjectFor('raised', base, 'Open')).toBe('[KM-5005] We have your request — Attendance not syncing');
     expect(subjectFor('comment', base, 'Open')).toBe('[KM-5005] Update from Kinematic support — Attendance not syncing');
     expect(subjectFor('status', { ...base, status: 'resolved' }, 'Resolved')).toBe('[KM-5005] Resolved — Attendance not syncing');
+  });
+});
+
+describe('branding', () => {
+  const render = (over: Partial<Ticket> = {}, kind: 'raised' | 'status' | 'comment' = 'raised', raisedByTeam?: string) =>
+    renderSupportEmail({ ticket: { ...base, ...over }, kind, statusLabel: 'Open', message: null, raisedByTeam });
+
+  it('wears the house chrome: the real logo artwork, the brand fonts and brand red', () => {
+    const { html } = render();
+    expect(html).toContain('/email/kinematic-logo.png');
+    expect(html).toContain('Manrope');
+    expect(html).toContain('JetBrains Mono');
+    expect(html).toContain('#D01E2C');
+  });
+
+  it('serves the mark as a hosted PNG with alt text — never SVG or a data URI', () => {
+    const { html } = render();
+    // Gmail, Outlook and most mobile clients drop SVG and inline data images; a mark that fails to load is
+    // how these emails stopped looking like ours in the first place.
+    expect(html).not.toMatch(/<svg|data:image|\.svg/);
+    expect(html).toMatch(/<img[^>]+kinematic-logo\.png[^>]+alt="Kinematic"/);
+    for (const img of html.match(/<img[^>]*>/g) ?? []) expect(img).toMatch(/alt="[^"]+"/);
+  });
+
+  it('labels the state in the eyebrow and the preheader, so the inbox reads before opening', () => {
+    expect(render().html).toContain('Ticket KM-5005');
+    expect(render({}, 'raised', 'Sagar Bhargava').html).toContain('Raised for you &middot; KM-5005'.replace('&middot;', '\u00b7'));
+    const resolved = renderSupportEmail({ ticket: { ...base, status: 'resolved' }, kind: 'status', statusLabel: 'Resolved', message: null }).html;
+    expect(resolved).toContain('Resolved \u00b7 KM-5005');
+    expect(resolved).toContain('#0A8A4E');
+  });
+
+  it('keeps the ticket reference in a mono face, as brand data type', () => {
+    expect(render().html).toMatch(/JetBrains Mono[^>]*>KM-5005/);
   });
 });
 

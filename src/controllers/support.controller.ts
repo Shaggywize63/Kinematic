@@ -12,13 +12,14 @@ import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import type { AuthRequest } from '../types';
 import { asyncHandler, ok, created, badRequest, notFound, forbidden } from '../utils';
-import { currentProjectKey, runWithProject } from '../lib/projects';
+import { adminClientFor, currentProjectKey, runWithProject } from '../lib/projects';
 import { isPlatformOperator } from '../lib/tenantScope';
 import {
   SupportError, SUPPORT_PROJECT, listTickets, getTicket, listEvents, belongsTo, createTicket, updateTicket, addComment,
   submitFeedback, ticketAttachments, supportDb, requesterFromUser, requesterFromPhone, type Ticket, type Actor,
 } from '../services/support/supportTickets.service';
 import { AttachmentError, uploadAttachments, MAX_ATTACHMENTS } from '../services/support/supportAttachments';
+import { listSupportClients, requesterFromClient } from '../services/support/supportClients';
 
 function fail(res: Response, e: unknown): void {
   if (e instanceof AttachmentError) {
@@ -58,15 +59,51 @@ export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
   ok(res, { ...r, is_operator: operator });
 });
 
+/**
+ * GET /clients — the clients an operator can raise a ticket for, with the contact that would be emailed.
+ *
+ * Operator-only: a customer has exactly one account and never needs to choose.
+ */
+export const clients = asyncHandler(async (req: AuthRequest, res: Response) => {
+  if (!isPlatformOperator(req.user!)) { forbidden(res, 'Only the Kinematic team can raise a ticket for a client.'); return; }
+  const project = currentProjectKey();
+  ok(res, { clients: await listSupportClients(adminClientFor(project), project) });
+});
+
+/**
+ * POST /tickets.
+ *
+ * An operator may pass `client_id` to raise the ticket FOR that client: the ticket is then stored against the
+ * client's org, so it appears in their own Help & Support and every email — the confirmation and each status
+ * change after it — goes to their contact, not to us. Without `client_id` (and for every customer, who may
+ * not send one at all) the ticket belongs to the caller as before.
+ */
 export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
   try {
     const project = currentProjectKey();
-    const who = await requesterFromUser(project, req.user!);
     const b = req.body ?? {};
+    const operator = isPlatformOperator(req.user!);
+    const clientId = operator ? String(b.client_id ?? '').trim() : '';
+
+    let who = await requesterFromUser(project, req.user!);
+    let raisedByTeam: string | null = null;
+    let cc: string[] | undefined;
+    if (clientId) {
+      const onBehalf = await requesterFromClient(adminClientFor(project), clientId, project);
+      if (!onBehalf) { badRequest(res, 'That client could not be found.'); return; }
+      if (!onBehalf.email) {
+        badRequest(res, `${onBehalf.org_name} has no contact email on file, so they would never hear about this ticket. Add one on the client first.`);
+        return;
+      }
+      who = onBehalf;
+      raisedByTeam = req.user!.name ?? 'the Kinematic team';
+      cc = onBehalf.cc;
+    }
+
     const t = await createTicket({
       subject: b.subject, description: b.description, category: b.category, priority: b.priority,
       platforms: b.platforms, area: b.area, attachments: b.attachments, channel: 'dashboard',
-    }, who, { notifyTeam: true });
+    }, who, { notifyTeam: true, raisedByTeam, cc, uploaderOrgId: req.user!.org_id });
     created(res, t);
   } catch (e) { fail(res, e); }
 });
