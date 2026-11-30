@@ -231,13 +231,101 @@ export function renderPaymentReminderEmail(d: ReminderData): { subject: string; 
 // ── Send wrappers ────────────────────────────────────────────────────────────
 const isLive = () => (process.env.EMAIL_PROVIDER || '').toLowerCase() === 'resend';
 
-export async function sendClientWelcome(opts: { orgId: string; userId?: string; to: string; data: WelcomeData }) {
-  const { subject, html, text } = renderWelcomeEmail(opts.data);
-  const r = await sendEmail({
-    org_id: opts.orgId, user_id: opts.userId, to: opts.to, subject,
-    body_html: html, body_text: text, bypass_suppression: true, track_links: false,
-  });
-  return { to: opts.to, subject, live: isLive(), ...r };
+/**
+ * Every welcome email is copied to the Kinematic team mailbox, so there is one
+ * internal record of what a new client was told and when. Override with
+ * WELCOME_CC_EMAIL, or set it empty on a test environment to drop the copy.
+ */
+export const WELCOME_CC_EMAIL = (process.env.WELCOME_CC_EMAIL ?? 's@kaiyotechnologylabs.com').trim();
+
+/** Who a welcome email goes to. `name` greets that person instead of the client's contact. */
+export interface WelcomeRecipient { email: string; name?: string | null }
+
+export interface WelcomeSendResult { to: string; status: 'sent' | 'failed'; error?: string | null }
+
+/** Picking more than this in one go is a mailing list, not an onboarding email. */
+export const MAX_WELCOME_RECIPIENTS = 10;
+
+// Deliberately loose: one @, no whitespace or list separators, a dotted domain.
+// Anything stricter starts rejecting addresses that real mail servers accept.
+const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/;
+
+/**
+ * Normalises whatever the dashboard posted into a clean recipient list: accepts
+ * `{ email, name }` objects or bare strings, trims, de-duplicates
+ * case-insensitively (ticking an admin AND typing their address must not send
+ * twice) and caps the count. Malformed addresses come back in `rejected` so the
+ * caller can name them rather than silently dropping one.
+ */
+export function parseWelcomeRecipients(input: unknown): { recipients: WelcomeRecipient[]; rejected: string[] } {
+  const raw = Array.isArray(input) ? input : [];
+  const seen = new Set<string>();
+  const recipients: WelcomeRecipient[] = [];
+  const rejected: string[] = [];
+  for (const item of raw) {
+    const isObj = !!item && typeof item === 'object';
+    const email = String((isObj ? (item as { email?: unknown }).email : item) ?? '').trim();
+    if (!email) continue;
+    if (!EMAIL_RE.test(email)) { rejected.push(email); continue; }
+    const key = email.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawName = isObj ? (item as { name?: unknown }).name : null;
+    recipients.push({ email, name: rawName == null ? null : (String(rawName).trim() || null) });
+    if (recipients.length >= MAX_WELCOME_RECIPIENTS) break;
+  }
+  return { recipients, rejected };
+}
+
+/**
+ * Sends the welcome email to one or more people. Each recipient gets their own
+ * message greeted by their own name — three admins get three personalised
+ * mails, not one addressed to whoever the contact person happens to be — which
+ * also keeps per-recipient delivery tracking in crm_email_logs honest.
+ *
+ * The team copy (WELCOME_CC_EMAIL) rides on the FIRST send only: one internal
+ * record per welcome, not one per recipient. It is skipped entirely when that
+ * mailbox is already one of the recipients.
+ */
+export async function sendClientWelcome(opts: {
+  orgId: string; userId?: string;
+  /** A single address (the original shape) or the recipients chosen in the UI. */
+  to: string | WelcomeRecipient[];
+  data: WelcomeData;
+}) {
+  const list: WelcomeRecipient[] = typeof opts.to === 'string'
+    ? [{ email: opts.to, name: opts.data.contactName ?? null }]
+    : opts.to;
+
+  const ccAlreadyRecipient = list.some((r) => r.email.toLowerCase() === WELCOME_CC_EMAIL.toLowerCase());
+  const cc = WELCOME_CC_EMAIL && !ccAlreadyRecipient ? [WELCOME_CC_EMAIL] : undefined;
+
+  const results: WelcomeSendResult[] = [];
+  let subject = '';
+  for (const [i, r] of list.entries()) {
+    const rendered = renderWelcomeEmail({
+      ...opts.data,
+      contactName: (r.name || '').trim() || opts.data.contactName,
+    });
+    subject = rendered.subject;
+    const sent = await sendEmail({
+      org_id: opts.orgId, user_id: opts.userId, to: r.email, subject: rendered.subject,
+      ...(i === 0 && cc ? { cc } : {}),
+      body_html: rendered.html, body_text: rendered.text, bypass_suppression: true, track_links: false,
+    });
+    results.push({ to: r.email, status: sent.status === 'failed' ? 'failed' : 'sent', error: sent.error ?? null });
+  }
+
+  const failed = results.filter((r) => r.status === 'failed').map((r) => r.to);
+  return {
+    to: list.map((r) => r.email).join(', '),
+    recipients: results,
+    cc: cc ?? [],
+    failed,
+    sent: results.some((r) => r.status === 'sent'),
+    subject,
+    live: isLive(),
+  };
 }
 
 export async function sendClientPaymentReminder(opts: { orgId: string; userId?: string; to: string; data: ReminderData }) {
