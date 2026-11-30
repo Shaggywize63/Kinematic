@@ -6,6 +6,7 @@ import { uploadMultiple } from '../middleware/upload';
 /** Dashboard: Help & Support (customers) and the support inbox (platform operators). Mounted at /api/v1/support. */
 const router = Router();
 router.use(requireAuth);
+router.get('/clients', ctrl.clients);
 router.get('/tickets', ctrl.list);
 router.post('/tickets', ctrl.create);
 // Before /tickets/:id so the literal path is never read as a ticket id. Field name: `photos`.

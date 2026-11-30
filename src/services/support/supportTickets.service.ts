@@ -266,7 +266,27 @@ export interface CreateInput {
   attachments?: unknown;
 }
 
-export async function createTicket(input: CreateInput, who: Requester, opts: { notifyTeam: boolean }): Promise<Ticket> {
+/**
+ * `raisedByTeam` is set when a Kinematic operator raised this FOR a client they picked in the form. `who` is
+ * then the client, not the operator: the ticket belongs to the client, shows up in their own Help & Support,
+ * and every email — this confirmation and every status change after it — goes to their contact. All the
+ * operator's name changes is who the timeline credits and how the confirmation opens.
+ */
+export async function createTicket(
+  input: CreateInput,
+  who: Requester,
+  opts: {
+    notifyTeam: boolean;
+    raisedByTeam?: string | null;
+    cc?: string[];
+    /**
+     * Whose org prefix the uploaded screenshots must sit under. Normally the requester's own, but an operator
+     * raising for a client uploaded them under the OPERATOR's prefix, which is not the ticket's org — so the
+     * check has to follow the uploader, not the owner.
+     */
+    uploaderOrgId?: string | null;
+  },
+): Promise<Ticket> {
   const description = clean(input.description, 5000);
   const subject = clean(input.subject, 150) || description.split('\n')[0].slice(0, 80);
   if (subject.length < 3) throw new SupportError(400, 'Add a short subject (at least 3 characters).');
@@ -277,8 +297,8 @@ export async function createTicket(input: CreateInput, who: Requester, opts: { n
     priority: oneOf(PRIORITIES, input.priority, 'normal'),
     platforms: platformsFor(input.channel, toPlatforms(input.platforms)),
     area: toArea(input.area),
-    // Only files already uploaded under THIS org's own prefix survive this.
-    attachments: toAttachments(input.attachments, who.org_id),
+    // Only files already uploaded under the uploader's own org prefix survive this.
+    attachments: toAttachments(input.attachments, opts.uploaderOrgId ?? who.org_id),
     channel: input.channel,
     project_key: who.project_key, org_id: who.org_id, org_name: who.org_name, raised_by_user_id: who.user_id,
     contact_name: who.name, contact_phone: who.phone, contact_email: who.email,
@@ -286,13 +306,24 @@ export async function createTicket(input: CreateInput, who: Requester, opts: { n
   const { data, error } = await supportDb().from('support_tickets').insert(row).select('*').single();
   if (error || !data) throw new Error(error?.message || 'Could not save the ticket');
   const t = data as Ticket;
-  await addEvent({ ticket_id: t.id, kind: 'created', author_type: 'customer', author_name: who.name, from_status: null, to_status: 'open', body: null });
+  const onBehalf = clean(opts.raisedByTeam, 120) || null;
+  await addEvent({
+    ticket_id: t.id, kind: 'created',
+    author_type: onBehalf ? 'team' : 'customer',
+    author_name: onBehalf || who.name,
+    from_status: null, to_status: 'open',
+    body: onBehalf ? `Raised on behalf of ${who.org_name || 'the client'}.` : null,
+  });
   // Confirm to the customer with the reference they will quote back. Best-effort: a mail problem must never
   // lose a ticket that is already saved.
   await runWithProject(SUPPORT_PROJECT, async () => emailCustomer({
     ticket: t, kind: 'raised', statusLabel: STATUS_LABEL[t.status] ?? t.status, message: null, orgId: await supportOrgId(),
+    raisedByTeam: onBehalf, cc: opts.cc,
   })).catch(() => undefined);
-  if (opts.notifyTeam) await alertTeam(`New support ticket ${t.ref}`, `${who.org_name || who.name || 'A customer'}: ${t.subject}. ${t.description}`);
+  if (opts.notifyTeam) {
+    const raiser = onBehalf ? `${who.org_name || 'a client'} (raised by ${onBehalf})` : (who.org_name || who.name || 'A customer');
+    await alertTeam(`New support ticket ${t.ref}`, `${raiser}: ${t.subject}. ${t.description}`);
+  }
   return t;
 }
 

@@ -20,7 +20,36 @@ land in the right project. Refs are `KM-5001` upwards (the old bot-only tickets 
 | Channel | Who | How |
 | --- | --- | --- |
 | Dashboard → Help & Support | any logged-in user | `POST /api/v1/support/tickets`; the user is the contact (their mobile gets WhatsApp updates) |
+| Dashboard → Help & Support, **for a client** | platform operators only | the same POST plus `client_id` — see "Raising for a client" |
 | WhatsApp (Kinematic's number) | anyone; matched to a user by mobile in any project when possible | KINI bot → `POST /api/v1/support/public/tickets` (x-kini-key) |
+
+## Raising for a client
+
+A client phones or messages someone at Kinematic far more often than they open the dashboard themselves, so an
+operator (`isPlatformOperator`: the allow-listed `@kinematicapp.com` logins) gets a **"Who is this for?"** picker on
+the raise form, fed by `GET /api/v1/support/clients`, and sends the chosen `client_id` on the create call.
+
+The ticket is then **the client's, not ours**. `requesterFromClient` (`services/support/supportClients.ts`) turns
+the client row into the same `Requester` a logged-in customer produces, so `org_id`, `project_key` and the
+`contact_*` columns are all theirs. That single substitution is what makes the whole chain work:
+
+- it appears in **their** Help & Support list, which is scoped by `project_key` + `org_id`;
+- the confirmation **and every status change after it** go to their contact — not to the operator;
+- a reply from them reopens it, exactly as for a ticket they raised themselves.
+
+Who gets the email, in order: the contact on the client record (`clients.email` / `contact_person` / `phone`),
+else the client's longest-standing active admin user. The other active admins are CC'd, capped at `MAX_CC`.
+A client with **no** email anywhere is still listed, marked "no email on file", and refused on submit by both the
+form and the server — a ticket nobody can be told about is worse than no ticket.
+
+The only things the operator's identity changes: `raisedByTeam` on the email, so the confirmation opens
+"<name> from the Kinematic team has raised this with us on your behalf" instead of "Thanks for getting in touch"
+(and the subject reads "We have raised this for you"), and the `created` event is authored by the team with
+"Raised on behalf of <client>", so the client is not left wondering who filed it.
+
+One subtlety: screenshots an operator attaches were uploaded under the **operator's** org prefix, not the
+client's, so `createTicket` validates them against `opts.uploaderOrgId`. Validating against the ticket's own org
+would silently drop every screenshot an operator attached. `tests/supportOnBehalf.test.ts` pins each of these.
 
 ## What a ticket says about itself
 
@@ -91,6 +120,15 @@ the team is refused with a 403, and rating a ticket still in progress with a 400
     support org, with suppression bypassed because the customer opened the ticket themselves, and link tracking
     off. The email quotes the team's own note, **never** the WhatsApp rendering of it — that copy is full of
     `*asterisks*` and "reply reopen KM-…" directions that mean nothing in an inbox.
+
+    The email wears the house brand chrome from `services/emailBrand.ts` — the same shell the Client Management
+    welcome / payment-reminder emails use: stone canvas, white card, the real logo artwork, Manrope / Inter /
+    JetBrains Mono, brand red for the eyebrow and the CTA only. Two rules that are easy to break and expensive to
+    debug in a mail client: the mark is a **hosted PNG** (`public/email/kinematic-logo.png` on the dashboard),
+    never SVG or a `data:` URI, because Gmail, Outlook and most mobile clients drop those; and every image
+    carries alt text, because a great many inboxes block images. `tests/supportEmail.test.ts` asserts both.
+    `npx ts-node src/scripts/preview_support_emails.ts <dir>` writes every variant (HTML, the plain-text part,
+    and the bare bodies under `raw/`) for a look before changing any of it.
   - WhatsApp from Kinematic's own number (the org whose CRM WhatsApp connection is `SUPPORT_WHATSAPP_NUMBER`, default
     919220299228, or `SUPPORT_ORG_ID`): free-form when they wrote in the last 23 h (checked in `crm_whatsapp_logs`,
     which the bot fills by forwarding every message), else the approved `handoff_reply` template once synced, else
@@ -160,6 +198,9 @@ role would lose the ability to raise a ticket through KINI while still having it
 
 - `GET /tickets?status=active|all|<status>&q=…&category=…&platform=…&area=…` — the filters narrow the rows **and** the
   status counts, so the tabs never disagree with the list. `q` is operator-only in the UI.
-- `POST /tickets` `{ subject, description, category?, priority?, platforms?, area? }`
+- `GET /clients` — operator-only (403 otherwise): the live clients one may raise a ticket for, each with the
+  contact that would be emailed and `contactable` / `contact_source` so the picker can be honest about it.
+- `POST /tickets` `{ subject, description, category?, priority?, platforms?, area?, client_id? }` — `client_id` is
+  read for operators only and ignored for everyone else, so a customer cannot file against another account.
 - `GET /tickets/:id`, `POST /tickets/:id/comments` `{ body }`,
   `PATCH /tickets/:id` `{ status?, priority?, note?, category?, platforms?, area? }`

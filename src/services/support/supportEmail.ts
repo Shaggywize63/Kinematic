@@ -22,6 +22,10 @@
  */
 import { sendEmail } from '../crm/emails.service';
 import { logger } from '../../lib/logger';
+import {
+  INK, RULE, STONE, DIM, MUTE, FONT_HEAD, FONT_BODY, FONT_MONO,
+  brandBase, esc, escMultiline, shell, h1, p, button, kiniHero,
+} from '../emailBrand';
 import type { Ticket } from './supportTickets.service';
 
 export interface EmailOutcome {
@@ -33,23 +37,9 @@ export interface EmailOutcome {
 export type SupportEmailKind = 'raised' | 'status' | 'comment';
 
 const FROM = () => process.env.SUPPORT_FROM_EMAIL || 'support@kinematic.app';
-const DASHBOARD_FALLBACK = 'https://dashboard.kinematicapp.com';
-
-/**
- * Where "View the ticket" points. Mirrors the guard in auth/passwordReset.service: a stale DASHBOARD_URL
- * left pointing at a dead Railway host would strand every link, so ignore that and anything unparseable.
- */
-function dashboardBase(): string {
-  const raw = (process.env.DASHBOARD_URL || '').trim().replace(/\/$/, '');
-  if (!raw) return DASHBOARD_FALLBACK;
-  let host = '';
-  try { host = new URL(raw).host; } catch { return DASHBOARD_FALLBACK; }
-  if (/\.up\.railway\.app$/i.test(host)) return DASHBOARD_FALLBACK;
-  return raw;
-}
 
 export const ticketUrl = (t: Pick<Ticket, 'id'>): string =>
-  `${dashboardBase()}/dashboard/support?ticket=${encodeURIComponent(t.id)}`;
+  `${brandBase()}/dashboard/support?ticket=${encodeURIComponent(t.id)}`;
 
 /** "27 Nov 2026, 6:35 PM IST" — the only clock a Kinematic customer cares about. */
 export function istStamp(iso: string | null | undefined): string {
@@ -62,20 +52,24 @@ export function istStamp(iso: string | null | undefined): string {
   return `${s} IST`;
 }
 
-const esc = (v: unknown): string =>
-  String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-/** Keep the author's line breaks in HTML without trusting their markup. */
-const escMultiline = (v: unknown): string => esc(v).replace(/\r?\n/g, '<br>');
-
-export function subjectFor(kind: SupportEmailKind, t: Ticket, statusLabel: string): string {
-  if (kind === 'raised') return `[${t.ref}] We have your request — ${t.subject}`;
+export function subjectFor(kind: SupportEmailKind, t: Ticket, statusLabel: string, raisedByTeam?: string | null): string {
+  // "We have your request" is wrong for a ticket the team opened for the client — they never sent one.
+  if (kind === 'raised') {
+    return raisedByTeam
+      ? `[${t.ref}] We have raised this for you — ${t.subject}`
+      : `[${t.ref}] We have your request — ${t.subject}`;
+  }
   if (kind === 'comment') return `[${t.ref}] Update from Kinematic support — ${t.subject}`;
   return `[${t.ref}] ${statusLabel} — ${t.subject}`;
 }
 
-function openingFor(kind: SupportEmailKind, t: Ticket, statusLabel: string): string {
+function openingFor(kind: SupportEmailKind, t: Ticket, statusLabel: string, raisedByTeam?: string | null): string {
   if (kind === 'raised') {
+    // A ticket the Kinematic team opened on the client's behalf must say so, or it reads as a reply to
+    // something the client never sent.
+    if (raisedByTeam) {
+      return `${esc(raisedByTeam)} from the Kinematic team has raised this with us on your behalf, as <strong>${esc(t.ref)}</strong>. You can follow it here and reply on it at any time.`;
+    }
     return `Thanks for getting in touch. We have logged your request as <strong>${esc(t.ref)}</strong> and our team has been notified.`;
   }
   if (kind === 'comment') return `Our team has replied to your ticket <strong>${esc(t.ref)}</strong>.`;
@@ -106,65 +100,75 @@ function closingFor(kind: SupportEmailKind, t: Ticket): string {
   return 'You can reply on the ticket if there is anything to add.';
 }
 
-const C = {
-  ink: '#0A0E1A', body: '#2C3444', mute: '#6B7280', line: '#E5E7EB', wash: '#F6F7F9', accent: '#0A0E1A',
+/**
+ * The status chip's colour comes from BRAND.md's functional palette, which is for product UI — a ticket
+ * notification is product comms, not marketing, and "resolved" has to be readable at a glance in an inbox.
+ */
+const CHIP: Record<string, { fg: string; bg: string }> = {
+  resolved: { fg: '#0A8A4E', bg: '#E7F5ED' },
+  closed: { fg: '#55657D', bg: '#EFF1F4' },
+  rejected: { fg: '#55657D', bg: '#EFF1F4' },
+  waiting_on_customer: { fg: '#C97A00', bg: '#FDF3E3' },
+  release_pending: { fg: '#C97A00', bg: '#FDF3E3' },
 };
+const chipFor = (status: string) => CHIP[status] ?? { fg: '#0052CC', bg: '#E8F0FF' };
 
-function html(kind: SupportEmailKind, t: Ticket, statusLabel: string, message: string | null): string {
+/** ALL-CAPS mono label above the headline. Mirrors the eyebrow on every other Kinematic email. */
+function eyebrowFor(kind: SupportEmailKind, t: Ticket, statusLabel: string, raisedByTeam?: string | null): string {
+  if (kind === 'raised') return raisedByTeam ? `Raised for you \u00b7 ${t.ref}` : `Ticket ${t.ref}`;
+  if (kind === 'comment') return `Update \u00b7 ${t.ref}`;
+  return `${statusLabel} \u00b7 ${t.ref}`;
+}
+
+function detailRows(t: Ticket, statusLabel: string): string {
+  const chip = chipFor(t.status);
   const rows: Array<[string, string]> = [
-    ['Ticket', esc(t.ref)],
-    ['Status', esc(statusLabel)],
+    ['Ticket', `<span style="font-family:${FONT_MONO};font-size:13px;font-weight:600;color:${INK};">${esc(t.ref)}</span>`],
+    ['Status', `<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:${chip.bg};color:${chip.fg};font-family:${FONT_MONO};font-size:11px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;">${esc(statusLabel)}</span>`],
     ['Raised', esc(istStamp(t.created_at))],
   ];
   if (t.area) rows.push(['Area', esc(t.area)]);
-  return `<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:${C.wash};">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.wash};padding:24px 12px;">
-<tr><td align="center">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#FFFFFF;border:1px solid ${C.line};border-radius:12px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-    <tr><td style="padding:20px 24px 0;">
-      <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;color:${C.ink};">Kinematic Support</div>
-    </td></tr>
-    <tr><td style="padding:14px 24px 0;">
-      <h1 style="margin:0;font-size:19px;line-height:1.35;font-weight:700;color:${C.ink};">${esc(t.subject)}</h1>
-      <p style="margin:12px 0 0;font-size:14.5px;line-height:1.6;color:${C.body};">${openingFor(kind, t, statusLabel)}</p>
-    </td></tr>
-    ${message ? `<tr><td style="padding:16px 24px 0;">
-      <div style="padding:12px 14px;background:${C.wash};border-left:3px solid ${C.accent};border-radius:6px;font-size:14px;line-height:1.6;color:${C.body};">${escMultiline(message)}</div>
-    </td></tr>` : ''}
-    <tr><td style="padding:18px 24px 0;">
-      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:13px;color:${C.body};border:1px solid ${C.line};border-radius:8px;">
-        ${rows.map(([k, v], i) => `<tr>
-          <td style="padding:9px 12px;color:${C.mute};width:34%;${i ? `border-top:1px solid ${C.line};` : ''}">${k}</td>
-          <td style="padding:9px 12px;${i ? `border-top:1px solid ${C.line};` : ''}">${v}</td>
-        </tr>`).join('')}
-      </table>
-    </td></tr>
-    <tr><td style="padding:20px 24px 0;">
-      <a href="${esc(ticketUrl(t))}" style="display:inline-block;padding:11px 18px;background:${C.accent};color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:14px;font-weight:600;">View the ticket</a>
-    </td></tr>
-    <tr><td style="padding:16px 24px 22px;">
-      <p style="margin:0;font-size:13px;line-height:1.6;color:${C.mute};">${esc(closingFor(kind, t))}</p>
-    </td></tr>
-    <tr><td style="padding:14px 24px;border-top:1px solid ${C.line};background:${C.wash};">
-      <p style="margin:0;font-size:11.5px;line-height:1.5;color:${C.mute};">
-        You are getting this because you or your team raised ticket ${esc(t.ref)} with Kinematic support.
-      </p>
-    </td></tr>
-  </table>
-</td></tr></table>
-</body></html>`;
+  if (t.platforms?.length) rows.push(['Platform', esc(t.platforms.join(', '))]);
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:18px 0 2px;border:1px solid ${RULE};border-radius:12px;background:${STONE};">
+    ${rows.map(([k, v], i) => `<tr>
+      <td style="padding:10px 14px;width:33%;font-family:${FONT_BODY};font-size:13px;color:${MUTE};${i ? `border-top:1px solid ${RULE};` : ''}">${k}</td>
+      <td style="padding:10px 14px;font-family:${FONT_BODY};font-size:13.5px;color:${INK};${i ? `border-top:1px solid ${RULE};` : ''}">${v}</td>
+    </tr>`).join('')}
+  </table>`;
 }
 
-function text(kind: SupportEmailKind, t: Ticket, statusLabel: string, message: string | null): string {
+function html(kind: SupportEmailKind, t: Ticket, statusLabel: string, message: string | null, raisedByTeam?: string | null): string {
+  const opening = openingFor(kind, t, statusLabel, raisedByTeam);
+  const quote = message
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 2px;"><tr>
+        <td style="padding:13px 16px;background:${STONE};border:1px solid ${RULE};border-left:3px solid ${INK};border-radius:4px 12px 12px 4px;font-family:${FONT_BODY};font-size:14.5px;line-height:1.6;color:${INK};">${escMultiline(message)}</td>
+      </tr></table>`
+    : '';
+
+  // KINI opens the ticket's own email, as on every other Kinematic email; a status change is a plain,
+  // operational note, so the mascot stays out of the way there.
+  const body = kind === 'raised'
+    ? `${h1(esc(t.subject))}${kiniHero(opening)}${quote}${detailRows(t, statusLabel)}${button(ticketUrl(t), 'View the ticket')}${p(`<span style="font-size:13.5px;color:${DIM};">${esc(closingFor(kind, t))}</span>`)}`
+    : `${h1(esc(t.subject))}${p(opening)}${quote}${detailRows(t, statusLabel)}${button(ticketUrl(t), 'View the ticket')}${p(`<span style="font-size:13.5px;color:${DIM};">${esc(closingFor(kind, t))}</span>`)}`;
+
+  return shell({
+    title: `${t.ref} — ${t.subject}`,
+    // What the inbox shows beside the subject, so the state is readable before opening.
+    preheader: `${statusLabel} · ${t.subject}`,
+    eyebrow: eyebrowFor(kind, t, statusLabel, raisedByTeam),
+    bodyHtml: body,
+    footerText: `You're getting this because ticket ${t.ref} was raised on your Kinematic account. Replies reach a real human on our support team.`,
+  });
+}
+
+function text(kind: SupportEmailKind, t: Ticket, statusLabel: string, message: string | null, raisedByTeam?: string | null): string {
   const strip = (s: string) => s.replace(/<[^>]+>/g, '');
   return [
-    `Kinematic Support`,
+    `KINEMATIC SUPPORT`,
     ``,
     t.subject,
     ``,
-    strip(openingFor(kind, t, statusLabel)),
+    strip(openingFor(kind, t, statusLabel, raisedByTeam)),
     ...(message ? ['', message] : []),
     ``,
     `Ticket: ${t.ref}`,
@@ -174,7 +178,32 @@ function text(kind: SupportEmailKind, t: Ticket, statusLabel: string, message: s
     `View the ticket: ${ticketUrl(t)}`,
     ``,
     strip(closingFor(kind, t)),
+    ``,
+    `— Kinematic Support`,
   ].join('\n');
+}
+
+export interface RenderInput {
+  ticket: Ticket;
+  kind: SupportEmailKind;
+  statusLabel: string;
+  message: string | null;
+  /** The Kinematic person who raised it, when the team opened the ticket for the client. */
+  raisedByTeam?: string | null;
+}
+
+export interface RenderedEmail { subject: string; html: string; text: string }
+
+/**
+ * Build the email without sending it. Pure, so `scripts/preview_support_emails.ts` can write every variant
+ * to disk for a look, and a test can assert on the markup, with no provider involved.
+ */
+export function renderSupportEmail({ ticket, kind, statusLabel, message, raisedByTeam }: RenderInput): RenderedEmail {
+  return {
+    subject: subjectFor(kind, ticket, statusLabel, raisedByTeam),
+    html: html(kind, ticket, statusLabel, message, raisedByTeam),
+    text: text(kind, ticket, statusLabel, message, raisedByTeam),
+  };
 }
 
 /**
@@ -189,8 +218,12 @@ export async function emailCustomer(args: {
   message: string | null;
   /** The org the send is logged under — the support (Kinematic) org. */
   orgId: string | null;
+  /** Set when the Kinematic team raised this for the client, so the email says so. */
+  raisedByTeam?: string | null;
+  /** Other client admins who should see it. */
+  cc?: string[];
 }): Promise<EmailOutcome> {
-  const { ticket: t, kind, statusLabel, message, orgId } = args;
+  const { ticket: t, kind, statusLabel, message, orgId, raisedByTeam, cc } = args;
   const to = String(t.contact_email ?? '').trim();
   if (!to || !to.includes('@')) {
     return { email: 'skipped', note: 'No email address on this ticket.' };
@@ -199,12 +232,14 @@ export async function emailCustomer(args: {
     return { email: 'skipped', note: "Kinematic's support organisation could not be resolved, so no email was sent." };
   }
   try {
+    const rendered = renderSupportEmail({ ticket: t, kind, statusLabel, message, raisedByTeam });
     const r = await sendEmail({
       org_id: orgId,
       to,
-      subject: subjectFor(kind, t, statusLabel),
-      body_html: html(kind, t, statusLabel, message),
-      body_text: text(kind, t, statusLabel, message),
+      cc: cc && cc.length ? cc : undefined,
+      subject: rendered.subject,
+      body_html: rendered.html,
+      body_text: rendered.text,
       from_email: FROM(),
       // The customer opened this ticket, so this is transactional: an old marketing unsubscribe
       // must not swallow the answer they are waiting for.
