@@ -15,7 +15,10 @@ import { readAlertSettings, writeAlertSettings, sendTestAlert, AlertSettingsErro
 import { sendSummaryNow } from '../services/clientDailySummary.service';
 import { cleanAppUiForStore } from '../lib/appItems';
 import { financeCustomerIdOf, readSeatCap, countActiveUsers, nextUnpaidInvoice, nextPaymentFor, countActiveUsersByOrg, nextPaymentsFor, type NextPayment, priceOf, listPendingSeatCharges, setSeatPrice, applySeatChargesToInvoice, detectedSeatPrice, billCurrentSeats, renewalInfoFor, renewalInfoByCustomer, overdueInfoFrom, type RenewalInfo, type OverdueInfo } from '../services/clientBilling.service';
-import { sendClientWelcome, sendClientPaymentReminder } from '../services/clientEmails.service';
+import {
+  sendClientWelcome, sendClientPaymentReminder,
+  parseWelcomeRecipients, type WelcomeRecipient,
+} from '../services/clientEmails.service';
 import { currentMonth as kiniMonth } from '../services/crm/ai/kiniQuota.service';
 import { invalidateAuthCache } from '../middleware/auth';
 import { parseNewClientAdmin, listClientAdmins, createClientAdmin, setClientAdminActive, moveClientAdminIntoClientOrg, type ClientAdminTarget } from '../services/clientAdmins.service';
@@ -1357,16 +1360,27 @@ export const sendClientWelcomeEmail = asyncHandler(async (req: AuthRequest, res:
   const client = await ownedClient(req, res);
   if (!client) return;
 
-  const to = String(client.email || '').trim();
-  if (!to) { badRequest(res, 'This client has no contact email. Add one before sending a welcome email.'); return; }
+  // Recipients are chosen in the dashboard — the client's admins, plus any
+  // address typed in. An empty list keeps the original behaviour (the client's
+  // contact email), so an older dashboard build posting `{}` still works.
+  const { recipients, rejected } = parseWelcomeRecipients(req.body?.recipients);
+  if (rejected.length) {
+    badRequest(res, `${rejected.join(', ')} ${rejected.length === 1 ? 'is not a valid email address' : 'are not valid email addresses'}.`);
+    return;
+  }
+
+  const contactEmail = String(client.email || '').trim();
+  const to: WelcomeRecipient[] = recipients.length
+    ? recipients
+    : (contactEmail ? [{ email: contactEmail, name: client.contact_person }] : []);
+  if (!to.length) { badRequest(res, 'Pick at least one recipient, or add a contact email to this client.'); return; }
 
   try {
     const r = await sendClientWelcome({
       orgId: managingOrgId(client, user), userId: user.id, to,
       data: { clientName: client.name, contactName: client.contact_person },
     });
-    const status = (r as { status?: string }).status;
-    ok(res, { sent: status !== 'failed', ...r });
+    ok(res, r);
   } catch (e: any) {
     badRequest(res, e?.message || 'Could not send the welcome email');
   }
