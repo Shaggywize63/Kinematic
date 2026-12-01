@@ -17,9 +17,11 @@
 -- headcount plan and a candidate is a real person's application, so inventing either would put invented hiring in front
 -- of an administrator. Live mode therefore starts empty and the page says so; sample mode keeps its generated picture.
 --
--- Workforce planning and Performance (the other two slices of the same area store) stay browser-local in this phase, so
--- nothing here references a plan row. The approved-seats check reads the plan the REQUEST carries, which is what the
--- dashboard holds today; when planning moves to the server a later phase can read it from there instead.
+-- Workforce planning and Performance (the other two slices of the same area store) stayed browser-local in this phase,
+-- so nothing here references a plan row, and the approved-seats check read the plan figure the REQUEST carried.
+-- SUPERSEDED by migration_hrms_planning.sql (phase 15): the plan now lives in hrms_planning_lines / _cells and the
+-- check reads it from there. Still no foreign key from an opening to a plan line -- an opening names a department and a
+-- location, and the plan is looked up by that pair, so a plan line can be added or removed without touching openings.
 --
 -- Run AFTER migration_hrms_core.sql (the employee / designation / department / location tables it references) -- it stops
 -- with a clear message if the core migration has not been applied. Independent of the other phase migrations.

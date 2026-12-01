@@ -5,7 +5,8 @@
  * What it pins, in the dashboard's own words (lib/hrms/hiring/store.ts + engines.ts):
  *   - the bootstrap starts BLANK — this slice deliberately seeds nothing;
  *   - an opening's lifecycle (draft -> pending_approval -> open -> on_hold -> filled) and every refusal along it;
- *   - the approved-seats check: which half the server counts for itself and which the caller declares;
+ *   - the approved-seats check: every figure in it is the server's own, read from the workforce plan (phase 15), and a
+ *     figure a caller sends alongside cannot change the answer;
  *   - candidates: added only to an open opening, unique email per opening, the stage-move rules, scorecards;
  *   - offers: validation, band warnings that never refuse, extend, accept / decline;
  *   - conversion: one seat per hire, the last seat closing the opening, and no second conversion;
@@ -67,8 +68,26 @@ const boot = async () => ok(await api().get(`${P}/bootstrap`));
  * onboarding and counts because joiners count), so a plan must approve more than six for a Delhi Sales seat to be free.
  */
 const COMMITTED_DELHI_SALES = 6;
-const plan = (approved: number, hasLine = true) => ({
-  has_line: hasLine, approved, department_name: 'Sales', location_name: 'Delhi HQ', fy_end_label: 'March 2027',
+
+/**
+ * Since phase 15 the approved figure is the PLAN's, not the request's, so these tests write it where the screen does:
+ * through the planning API. Adding the line starts its twelve cells from the people already there, and the year-end
+ * cell is then set to the figure the test wants. Called again, it raises the same line.
+ */
+const PLAN = '/hrms/planning';
+const FY_END_MONTH = '2027-03';
+async function setPlan(approved: number, where: { department_id?: string; location_id?: string } = {}): Promise<void> {
+  const dep = where.department_id ?? IDS.DEP;
+  const loc = where.location_id ?? IDS.LOC_DEL;
+  const found = (p: Row): Row | undefined => p.lines.find((l: Row) => l.department_id === dep && l.location_id === loc);
+  let line = found(ok(await api().get(`${PLAN}/bootstrap`)).plan);
+  if (!line) line = found(ok(await api().post(`${PLAN}/plan/lines`).send({ department_id: dep, location_id: loc })));
+  ok(await api().post(`${PLAN}/plan/cells`).send({ changes: [{ line_id: line!.id, month: FY_END_MONTH, value: approved }] }));
+}
+
+/** A plan figure a caller might send in the body. It is ignored — kept here to prove exactly that. */
+const declared = (approved: number) => ({
+  has_line: true, approved, department_name: 'Fictional dept', location_name: 'Fictional place', fy_end_label: 'March 2099',
 });
 
 const OPENING = {
@@ -86,16 +105,15 @@ const openingBody = (over: Row = {}) => ({ ...OPENING, hiring_manager_id: people
 /** A draft opening. */
 const makeDraft = async (over: Row = {}): Promise<Row> => ok(await api().post(`${P}/openings`).send(openingBody(over)));
 /**
- * An opening taken all the way live, with enough plan room for its seats. `roomFor` raises the declared plan when other
- * live openings in the same place already hold seats — the server counts those, so a second opening needs room for both.
+ * An opening taken all the way live, with enough plan room for its seats. `roomFor` raises the plan when other live
+ * openings in the same place already hold seats — the server counts those, so a second opening needs room for both.
  */
 async function makeOpen(over: Row = {}, roomFor = 0): Promise<Row> {
   const d = await makeDraft(over);
   await api().post(`${P}/openings/${d.id}/submit`).send({});
   const seats = Number(over.headcount ?? OPENING.headcount);
-  return ok(await api().post(`${P}/openings/${d.id}/decide`).send({
-    decision: 'approve', plan: plan(COMMITTED_DELHI_SALES + seats + roomFor),
-  }));
+  await setPlan(COMMITTED_DELHI_SALES + seats + roomFor);
+  return ok(await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve' }));
 }
 
 const CANDIDATE = {
@@ -187,12 +205,11 @@ describe('openings — the lifecycle', () => {
     await api().post(`${P}/candidates/${second.id}/convert`).send({ employee_id: people.dev!.id, dob: '1994-04-04', gender: 'female' });
 
     refused(
-      await api().post(`${P}/openings`).send(openingBody({ id: open.id, headcount: 1, plan: plan(COMMITTED_DELHI_SALES + 3) })),
+      await api().post(`${P}/openings`).send(openingBody({ id: open.id, headcount: 1 })),
       400, 'VALIDATION', '2 seats are already filled, so headcount cannot go below that.',
     );
-    expect(ok(await api().post(`${P}/openings`).send(openingBody({
-      id: open.id, headcount: 2, plan: plan(COMMITTED_DELHI_SALES + 3),
-    })))).toMatchObject({ headcount: 2, filled: 2 });
+    expect(ok(await api().post(`${P}/openings`).send(openingBody({ id: open.id, headcount: 2 }))))
+      .toMatchObject({ headcount: 2, filled: 2 });
   });
 
   it('deletes only a draft, and never one with candidates', async () => {
@@ -231,7 +248,7 @@ describe('openings — the lifecycle', () => {
 
   it('only decides an opening that is waiting for approval', async () => {
     const d = await makeDraft();
-    refused(await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve', plan: plan(99) }), 400, 'VALIDATION', 'This opening is not waiting for approval.');
+    refused(await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve' }), 400, 'VALIDATION', 'This opening is not waiting for approval.');
   });
 
   it('holds and resumes, with a reason for the hold', async () => {
@@ -241,7 +258,7 @@ describe('openings — the lifecycle', () => {
     expect(held).toMatchObject({ status: 'on_hold', hold_reason: 'Budget freeze until April.' });
     refused(await api().post(`${P}/openings/${open.id}/hold`).send({ reason: 'Budget freeze until April.' }), 400, 'VALIDATION', 'Only an open opening can be put on hold.');
 
-    const resumed = ok(await api().post(`${P}/openings/${open.id}/resume`).send({ plan: plan(COMMITTED_DELHI_SALES + 1) }));
+    const resumed = ok(await api().post(`${P}/openings/${open.id}/resume`).send({}));
     expect(resumed).toMatchObject({ status: 'open', hold_reason: null });
     expect(resumed.approvals.map((a: Row) => a.decision)).toEqual(['submitted', 'approved', 'held', 'resumed']);
     refused(await api().post(`${P}/openings/${open.id}/resume`).send({}), 400, 'VALIDATION', 'This opening is not on hold.');
@@ -253,27 +270,53 @@ describe('openings — the approved-seats check', () => {
     const d = await makeDraft();
     await api().post(`${P}/openings/${d.id}/submit`).send({});
     refused(
-      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve', plan: plan(99, false) }),
+      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve' }),
       400, 'VALIDATION', /Cannot go live\. The plan has no line for Sales at Delhi HQ/,
     );
   });
 
-  it('treats a missing plan declaration as "no line", never as a pass', async () => {
+  it('ignores a plan figure the caller sends: with no plan line there is still no room', async () => {
+    // Phase 13 took `approved` and the names from the request, so this body alone would have taken the opening live.
+    // Phase 15 reads the plan and the masters, so a generous declaration changes neither the answer nor the wording.
     const d = await makeDraft();
     await api().post(`${P}/openings/${d.id}/submit`).send({});
     refused(
-      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve' }),
-      400, 'VALIDATION', /Cannot go live\. The plan has no line/,
+      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve', plan: declared(999) }),
+      400, 'VALIDATION', /Cannot go live\. The plan has no line for Sales at Delhi HQ/,
+    );
+  });
+
+  it('uses the plan line over anything declared, down to the names in the sentence', async () => {
+    await setPlan(COMMITTED_DELHI_SALES);        // the plan covers only the people already there
+    const d = await makeDraft();
+    await api().post(`${P}/openings/${d.id}/submit`).send({});
+    refused(
+      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve', plan: declared(999) }),
+      400, 'VALIDATION',
+      new RegExp(`The plan approves ${COMMITTED_DELHI_SALES} for Sales at Delhi HQ by March 2027\\.`),
     );
   });
 
   it('counts the people already there itself: a plan that only covers them leaves no room', async () => {
+    await setPlan(COMMITTED_DELHI_SALES);
     const d = await makeDraft();
     await api().post(`${P}/openings/${d.id}/submit`).send({});
     refused(
-      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve', plan: plan(COMMITTED_DELHI_SALES) }),
+      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve' }),
       400, 'VALIDATION',
       new RegExp(`The plan approves ${COMMITTED_DELHI_SALES} for Sales at Delhi HQ by March 2027\\. ${COMMITTED_DELHI_SALES} are already there or joining and other open positions hold 0, which leaves 0 seats\\. This opening needs 1\\. Raise the plan`),
+    );
+  });
+
+  it('starts a new plan line from the people who are there, so it does not look like a gap', async () => {
+    // addPlanLine's own rule, seen from this side: the year-end cell already equals the six in Sales at Delhi HQ, so a
+    // line added and never edited approves exactly the people it already has and no seat is free.
+    ok(await api().post(`${PLAN}/plan/lines`).send({ department_id: IDS.DEP, location_id: IDS.LOC_DEL }));
+    const d = await makeDraft();
+    await api().post(`${P}/openings/${d.id}/submit`).send({});
+    refused(
+      await api().post(`${P}/openings/${d.id}/decide`).send({ decision: 'approve' }),
+      400, 'VALIDATION', new RegExp(`The plan approves ${COMMITTED_DELHI_SALES} for Sales at Delhi HQ`),
     );
   });
 
@@ -282,24 +325,24 @@ describe('openings — the approved-seats check', () => {
     const second = await makeDraft({ title: 'Second' });
     await api().post(`${P}/openings/${second.id}/submit`).send({});
     refused(
-      await api().post(`${P}/openings/${second.id}/decide`).send({ decision: 'approve', plan: plan(COMMITTED_DELHI_SALES + 1) }),
+      await api().post(`${P}/openings/${second.id}/decide`).send({ decision: 'approve' }),
       400, 'VALIDATION', /other open positions hold 1, which leaves 0 seats/,
     );
     // Raise the plan by one more and it fits.
-    expect(ok(await api().post(`${P}/openings/${second.id}/decide`).send({
-      decision: 'approve', plan: plan(COMMITTED_DELHI_SALES + 2),
-    }))).toMatchObject({ status: 'open' });
+    await setPlan(COMMITTED_DELHI_SALES + 2);
+    expect(ok(await api().post(`${P}/openings/${second.id}/decide`).send({ decision: 'approve' })))
+      .toMatchObject({ status: 'open' });
   });
 
   it('re-checks the room when a live opening grows', async () => {
     const open = await makeOpen();
     refused(
-      await api().post(`${P}/openings`).send(openingBody({ id: open.id, headcount: 5, plan: plan(COMMITTED_DELHI_SALES + 1) })),
+      await api().post(`${P}/openings`).send(openingBody({ id: open.id, headcount: 5 })),
       400, 'VALIDATION', /This opening needs 5\./,
     );
-    expect(ok(await api().post(`${P}/openings`).send(openingBody({
-      id: open.id, headcount: 5, plan: plan(COMMITTED_DELHI_SALES + 5),
-    })))).toMatchObject({ headcount: 5 });
+    await setPlan(COMMITTED_DELHI_SALES + 5);
+    expect(ok(await api().post(`${P}/openings`).send(openingBody({ id: open.id, headcount: 5 }))))
+      .toMatchObject({ headcount: 5 });
   });
 });
 

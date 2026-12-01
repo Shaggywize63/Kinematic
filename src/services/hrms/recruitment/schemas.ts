@@ -13,19 +13,11 @@ const rejectCode = z.enum([
   'skills_gap', 'experience_gap', 'compensation', 'notice_period', 'withdrew', 'no_response', 'role_closed', 'failed_checks',
 ]);
 
-/**
- * The workforce-plan figure the caller declares for the approved-seats check. Planning is still a browser-local slice
- * (see engine.ts headcountRoom), so `approved` and `has_line` come from the request while the server counts `committed`
- * and `otherUnfilled` itself. Both are optional: when they are absent the server treats the plan as having no line,
- * which is the safe answer (it refuses to take an opening live) rather than a silent pass.
- */
-export const planRoom = z.object({
-  has_line: z.boolean().optional(),
-  approved: z.number().int('Whole seats').min(0, 'Cannot be negative').max(100_000, 'Too large').optional(),
-  fy_end_label: z.string().max(60, 'Too long').optional(),
-  department_name: z.string().max(160, 'Too long').optional(),
-  location_name: z.string().max(160, 'Too long').optional(),
-});
+// NO `plan` FIELD ANY MORE. Phase 13 took the approved-seats figure from the request, because workforce planning lived
+// only in the browser. Phase 15 put the plan on the server, so the approved-seats check reads it from
+// hrms_planning_lines itself (planning.service → approvedFor) and a caller cannot declare it. A browser still running
+// the old build keeps sending `plan`; zod strips unknown keys, so it is ignored rather than rejected and there is no
+// flag day — the server's own figure is used from the moment this ships.
 
 export const saveOpening = z.object({
   id: uuid.optional(),
@@ -37,7 +29,6 @@ export const saveOpening = z.object({
   headcount: z.number(),
   band_min: z.number(),
   band_max: z.number(),
-  plan: planRoom.optional(),
 });
 
 export const submitOpening = z.object({ note: z.string().max(1000, 'Too long').optional() });
@@ -45,12 +36,11 @@ export const submitOpening = z.object({ note: z.string().max(1000, 'Too long').o
 export const decideOpening = z.object({
   decision: z.enum(['approve', 'reject']),
   note: z.string().max(1000, 'Too long').optional(),
-  plan: planRoom.optional(),
 });
 
 export const holdOpening = z.object({ reason: z.string().max(1000, 'Too long').optional() });
 
-export const resumeOpening = z.object({ plan: planRoom.optional() });
+export const resumeOpening = z.object({});
 
 export const addCandidate = z.object({
   opening_id: uuid,

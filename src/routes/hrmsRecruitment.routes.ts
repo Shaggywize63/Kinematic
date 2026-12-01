@@ -6,12 +6,12 @@
  *
  *   GET    bootstrap                              { openings, candidates, log, today, server_time }
  *   POST   openings                               create or edit { id?, title, department_id, location_id, designation_id,
- *                                                  hiring_manager_id, headcount, band_min, band_max, plan? } -> opening
+ *                                                  hiring_manager_id, headcount, band_min, band_max } -> opening
  *   POST   openings/:id/delete                    delete a draft -> { id, deleted }
  *   POST   openings/:id/submit                    send a draft for approval { note? } -> opening
- *   POST   openings/:id/decide                    approve or reject { decision, note?, plan? } -> opening
+ *   POST   openings/:id/decide                    approve or reject { decision, note? } -> opening
  *   POST   openings/:id/hold                      put an open opening on hold { reason } -> opening
- *   POST   openings/:id/resume                    take it off hold { plan? } -> opening
+ *   POST   openings/:id/resume                    take it off hold -> opening
  *   POST   candidates                             add to an open opening { opening_id, name, email, mobile, source,
  *                                                  experience_years, expected_ctc, notice_days } -> candidate
  *   POST   candidates/:id/move                    change stage { to, reason?, note? } -> candidate
@@ -32,9 +32,9 @@
  * keeps the process fair and reviewable.", "Every seat on this opening is already filled."), 404 NOT_FOUND ("That
  * opening no longer exists.", "That candidate no longer exists."), 503 HRMS_NOT_READY.
  *
- * The approved-seats check is shared with the dashboard but only PARTLY enforceable here: see
- * services/hrms/recruitment/engine.ts (headcountRoom) for which half the server counts and which the caller declares
- * while workforce planning is still browser-local.
+ * The approved-seats check is shared with the dashboard and, since phase 15, enforced wholly here: the plan figure is
+ * read from hrms_planning_lines (services/hrms/planning) instead of being declared in the request, so `plan` is gone
+ * from these bodies. An older browser that still sends it has it ignored, not rejected.
  */
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -74,16 +74,16 @@ router.post('/openings/:id/submit', asyncHandler(async (req: Request, res: Respo
   res.json(await recruitment.submitOpening(scopeOf(req), idParam(req), note ?? ''));
 }));
 router.post('/openings/:id/decide', asyncHandler(async (req: Request, res: Response) => {
-  const { decision, note, plan } = parse(decideOpeningSchema, body(req));
-  res.json(await recruitment.decideOpening(scopeOf(req), idParam(req), decision, note ?? '', plan));
+  const { decision, note } = parse(decideOpeningSchema, body(req));
+  res.json(await recruitment.decideOpening(scopeOf(req), idParam(req), decision, note ?? ''));
 }));
 router.post('/openings/:id/hold', asyncHandler(async (req: Request, res: Response) => {
   const { reason } = parse(holdOpeningSchema, body(req));
   res.json(await recruitment.holdOpening(scopeOf(req), idParam(req), reason ?? ''));
 }));
 router.post('/openings/:id/resume', asyncHandler(async (req: Request, res: Response) => {
-  const { plan } = parse(resumeOpeningSchema, body(req));
-  res.json(await recruitment.resumeOpening(scopeOf(req), idParam(req), plan));
+  parse(resumeOpeningSchema, body(req));
+  res.json(await recruitment.resumeOpening(scopeOf(req), idParam(req)));
 }));
 
 // ── candidates ─────────────────────────────────────────────────────────────────
