@@ -644,3 +644,114 @@ export async function intelFeed(org_id: string, client_id: string | null = null,
   ).order('created_at', { ascending: false }).limit(Math.min(limit, 200));
   return data ?? [];
 }
+
+// ── Hot / Warm / Cold lead temperature (by AI score grade) ────────────────────
+/**
+ * Lead "temperature" distribution with conversion, bucketed by the lead's AI
+ * score grade: A = Hot, B = Warm, C/D (and unscored) = Cold. Mirrors the
+ * dashboard's grade semantics so "Hot/Warm/Cold" needs no separate field.
+ * Per bucket: total leads, converted, conversion rate %, and share of total %.
+ */
+export async function leadTemperature(org_id: string, client_id: string | null = null, range?: DateRange, scope?: AnalyticsScope) {
+  let q = supabaseAdmin.from('crm_leads')
+    .select('score_grade, status')
+    .eq('org_id', org_id).is('deleted_at', null);
+  q = withClient(q, client_id);
+  q = applyLeadScope(q, scope);
+  if (range?.from) q = q.gte('created_at', range.from);
+  if (range?.to) q = q.lte('created_at', range.to);
+  const { data } = await q.range(0, 99999);
+  const buckets: Record<'Hot' | 'Warm' | 'Cold', { total: number; converted: number }> = {
+    Hot: { total: 0, converted: 0 }, Warm: { total: 0, converted: 0 }, Cold: { total: 0, converted: 0 },
+  };
+  const tempOf = (g: string | null): 'Hot' | 'Warm' | 'Cold' => (g === 'A' ? 'Hot' : g === 'B' ? 'Warm' : 'Cold');
+  for (const r of (data ?? []) as Array<{ score_grade: string | null; status: string }>) {
+    const t = tempOf(r.score_grade);
+    buckets[t].total++;
+    if (r.status === 'converted') buckets[t].converted++;
+  }
+  const grand = buckets.Hot.total + buckets.Warm.total + buckets.Cold.total;
+  return (['Hot', 'Warm', 'Cold'] as const).map((temperature) => {
+    const b = buckets[temperature];
+    return {
+      temperature, total: b.total, converted: b.converted,
+      rate: b.total > 0 ? Math.round((b.converted / b.total) * 1000) / 10 : 0,
+      share: grand > 0 ? Math.round((b.total / grand) * 1000) / 10 : 0,
+    };
+  });
+}
+
+// ── Customer-wise field-visit history ─────────────────────────────────────────
+/**
+ * Field (marketing) visits grouped by the visited customer — the linked lead's
+ * company (else the lead's own name), resolved to its account when converted.
+ * Client- + owner-scoped and date-windowed exactly like the field-visits report
+ * (owner tracked via assigned_to OR owner_id). Newest-visited first, top 200.
+ */
+export async function customerVisits(org_id: string, client_id: string | null = null, range?: DateRange, scope?: AnalyticsScope) {
+  const PAGE = 1000, MAX = 10000;
+  const ownerList = scope?.visibleOwnerIds ?? null; // null = unrestricted
+  const visits: any[] = [];
+  if (!(ownerList !== null && ownerList.length === 0)) {
+    for (let offset = 0; visits.length < MAX; offset += PAGE) {
+      let q = supabaseAdmin.from('crm_activities')
+        .select('id, status, lead_id, account_id, owner_id, assigned_to, due_at, created_at')
+        .eq('org_id', org_id).is('deleted_at', null)
+        .filter('metadata->>kind', 'eq', 'marketing_visit');
+      q = withClient(q, client_id);
+      if (ownerList !== null && ownerList.length) {
+        const list = ownerList.join(',');
+        q = q.or(`owner_id.in.(${list}),assigned_to.in.(${list})`);
+      }
+      if (range?.from || range?.to) {
+        const lo = range?.from ?? '0001-01-01', hi = range?.to ?? '9999-12-31';
+        q = q.or([`and(due_at.gte.${lo},due_at.lte.${hi})`, `and(due_at.is.null,created_at.gte.${lo},created_at.lte.${hi})`].join(','));
+      }
+      q = q.order('due_at', { ascending: false, nullsFirst: false }).order('id', { ascending: true }).range(offset, offset + PAGE - 1);
+      const { data, error } = await q;
+      if (error) break;
+      const chunk = (data ?? []) as any[];
+      visits.push(...chunk);
+      if (chunk.length < PAGE) break;
+    }
+  }
+  const leadIds = Array.from(new Set(visits.map((v) => v.lead_id).filter((id): id is string => !!id)));
+  const leadInfo = new Map<string, { name: string; accountId: string | null }>();
+  for (let i = 0; i < leadIds.length; i += 500) {
+    const { data } = await supabaseAdmin.from('crm_leads')
+      .select('id, company, first_name, last_name, converted_account_id').in('id', leadIds.slice(i, i + 500));
+    for (const l of (data ?? []) as any[]) {
+      const nm = String(l.company || [l.first_name, l.last_name].filter(Boolean).join(' ') || '').trim() || 'Unknown';
+      leadInfo.set(l.id, { name: nm, accountId: l.converted_account_id || null });
+    }
+  }
+  const acctIds = Array.from(new Set([
+    ...visits.map((v) => v.account_id).filter((id): id is string => !!id),
+    ...Array.from(leadInfo.values()).map((v) => v.accountId).filter((id): id is string => !!id),
+  ]));
+  const acctName = new Map<string, string>();
+  for (let i = 0; i < acctIds.length; i += 500) {
+    const { data } = await supabaseAdmin.from('crm_accounts').select('id, name').in('id', acctIds.slice(i, i + 500));
+    for (const a of (data ?? []) as any[]) acctName.set(a.id, String(a.name || '').trim() || 'Account');
+  }
+  interface Row { customer: string; account_id: string | null; visits: number; completed: number; last_visit: string; reps: Set<string> }
+  const byCustomer = new Map<string, Row>();
+  for (const v of visits) {
+    const li = v.lead_id ? leadInfo.get(v.lead_id) : undefined;
+    const accountId = v.account_id || li?.accountId || null;
+    const name = (accountId && acctName.get(accountId)) || li?.name || 'Unknown';
+    const key = accountId || (v.lead_id ? `lead:${v.lead_id}` : name);
+    const row = byCustomer.get(key) ?? { customer: name, account_id: accountId, visits: 0, completed: 0, last_visit: '', reps: new Set<string>() };
+    row.visits++;
+    if (v.status === 'completed') row.completed++;
+    const who = (v.assigned_to as string) || (v.owner_id as string);
+    if (who) row.reps.add(who);
+    const when = String(v.due_at || v.created_at || '');
+    if (when > row.last_visit) row.last_visit = when;
+    byCustomer.set(key, row);
+  }
+  return Array.from(byCustomer.values())
+    .map((r) => ({ customer: r.customer, account_id: r.account_id, visits: r.visits, completed: r.completed, last_visit: r.last_visit || null, reps: r.reps.size }))
+    .sort((a, b) => b.visits - a.visits || String(b.last_visit || '').localeCompare(String(a.last_visit || '')))
+    .slice(0, 200);
+}
