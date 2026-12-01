@@ -47,6 +47,13 @@ const UNIQUES: Unique[] = [
   // sentence comes from. One offer per candidate is exact either way.
   { table: 'hrms_recruitment_candidates', cols: ['org_id', 'opening_id', 'email'], name: 'hrms_rec_cand_open_email_uq' },
   { table: 'hrms_recruitment_offers', cols: ['org_id', 'candidate_id'], name: 'hrms_rec_offer_cand_uq' },
+  // Performance (phase 14).
+  { table: 'hrms_perf_cycle', cols: ['org_id'], name: 'hrms_perf_cycle_org_uq' },
+  { table: 'hrms_perf_cycle_stages', cols: ['cycle_id', 'key'], name: 'hrms_perf_stage_cycle_key_uq' },
+  { table: 'hrms_perf_reviews', cols: ['org_id', 'employee_id'], name: 'hrms_perf_review_org_emp_uq' },
+  { table: 'hrms_perf_review_forms', cols: ['review_id', 'which'], name: 'hrms_perf_form_review_which_uq' },
+  { table: 'hrms_perf_feedback', cols: ['review_id', 'reviewer_id'], name: 'hrms_perf_fb_review_rev_uq' },
+  { table: 'hrms_perf_threads', cols: ['org_id', 'manager_id', 'report_id'], name: 'hrms_perf_thread_pair_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -123,6 +130,19 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_recruitment_stage_moves: () => ({ from_stage: null, by_name: '', reason: null, note: '' }),
   hrms_recruitment_scorecards: () => ({ interviewer_id: null, ratings: [], summary: '' }),
   hrms_recruitment_offers: () => ({ structure_id: null, status: 'draft', extended_on: null, decided_on: null }),
+  hrms_perf_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_perf_cycle: () => ({ name: '' }),
+  hrms_perf_cycle_stages: () => ({ label: '', blurb: '', sort: 0 }),
+  hrms_perf_reminders: () => ({ department_id: null, by_name: '' }),
+  hrms_perf_goals: () => ({ weight: 1, note: '' }),
+  hrms_perf_key_results: () => ({ unit: 'count', start_value: 0, target_value: 0, current_value: 0, weight: 1, sort: 0 }),
+  hrms_perf_progress: () => ({ comment: '', by_name: '' }),
+  hrms_perf_reviews: () => ({ manager_id: null }),
+  hrms_perf_review_forms: () => ({ ratings: {}, strengths: '', development: '', overall: null, submitted_on: null }),
+  hrms_perf_feedback: () => ({ status: 'requested', ratings: null, comment: null, submitted_on: null }),
+  hrms_perf_threads: () => ({ cadence: 'fortnightly', next_on: null }),
+  hrms_perf_notes: () => ({ is_private: false }),
+  hrms_perf_actions: () => ({ due_date: null, status: 'open' }),
 };
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
