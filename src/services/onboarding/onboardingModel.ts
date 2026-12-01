@@ -1,0 +1,415 @@
+/**
+ * Client onboarding — the pure part: which questions a client is asked, and how a draft is made safe.
+ *
+ * Nothing in this file touches the database or the network, on purpose. The two rules that matter most
+ * about onboarding live here and are unit-tested as plain functions:
+ *
+ *  1. **A client is only ever asked about modules the operator activated.** `modulesFromRows` reads the
+ *     client's real grants and `stepsFor` turns them into the step list. The browser never decides this;
+ *     it is told.
+ *  2. **Nothing an LLM returns reaches a settings table unchecked.** KINI drafts a lead form and field
+ *     forms from the client's description of their business. `sanitiseLeadDraft` / `sanitiseFormsDraft`
+ *     reduce whatever comes back to field and question types the product really has, with bounded counts
+ *     and slugged keys — and when the model is unavailable or returns nonsense, the per-industry
+ *     templates below are used instead, so onboarding never waits on an AI.
+ */
+
+// ── Modules ──────────────────────────────────────────────────────────────────
+
+/**
+ * What the operator activated for this client, in the terms onboarding asks about.
+ *
+ * Each flag follows the module the step's OWN endpoint is gated on, not a looser reading of the package.
+ * Onboarding configures a client by calling the product's ordinary routes, so a step shown for a module
+ * the client does not hold would end in "Module not enabled for your account" at the build. The gates:
+ *
+ *   /crm/*          requireModule('crm')         leads step, and the dashboard tiles (layouts live under /crm)
+ *   /activities     requireModule('activities')  activities step, and the forms that hang off an activity
+ *   /users          requireModule('users')       team step
+ *   /expenses       requireModule('field_expenses')
+ */
+export interface OnboardingModules {
+  /** Any field-force module other than expenses (attendance, activities, route plans, tracking…). */
+  field_force: boolean;
+  /** The `crm` module itself — every /crm route is gated on it, whatever else in the package is ticked. */
+  lead_management: boolean;
+  /** Any distribution-package module. */
+  supply_chain: boolean;
+  /** The `field_expenses` module — sold on its own, though it sits in the field-force package. */
+  expenses: boolean;
+  /** `form_builder`: the client can build forms, so the forms step is worth asking. */
+  forms: boolean;
+  /** `activities`: field activities exist to be configured. */
+  activities: boolean;
+  /** `users`: the client's admin may add people, so the team step can do what it offers. */
+  users: boolean;
+}
+
+export interface ModuleRow { module_id?: string | null; package?: string | null }
+
+const EXPENSES_MODULE = 'field_expenses';
+
+export function modulesFromRows(rows: ModuleRow[] | null | undefined): OnboardingModules {
+  const list = (rows ?? []).filter((r) => !!r && typeof r.module_id === 'string');
+  const ids = new Set(list.map((r) => String(r.module_id)));
+  const inPackage = (pkg: string) => list.filter((r) => r.package === pkg).map((r) => String(r.module_id));
+  // Expenses lives in the field-force package but is its own product line: a client who bought only
+  // expense management must not be walked through attendance and beats.
+  const fieldForce = inPackage('field_force').some((id) => id !== EXPENSES_MODULE);
+  return {
+    field_force: fieldForce,
+    lead_management: ids.has('crm'),
+    supply_chain: inPackage('distribution').length > 0,
+    expenses: ids.has(EXPENSES_MODULE),
+    forms: ids.has('form_builder'),
+    activities: ids.has('activities'),
+    users: ids.has('users'),
+  };
+}
+
+// ── Steps ────────────────────────────────────────────────────────────────────
+
+export const STEP_IDS = [
+  'welcome', 'team', 'business', 'leads', 'activities', 'forms', 'field', 'supply', 'expenses', 'insights', 'build', 'done',
+] as const;
+export type StepId = typeof STEP_IDS[number];
+
+/** The steps this client is walked through, in order. Team, business and insights are for everyone. */
+export function stepsFor(m: OnboardingModules): StepId[] {
+  const activities = m.field_force && m.activities;
+  const steps: Array<StepId | false> = [
+    'welcome',
+    m.users ? 'team' : false,
+    'business',
+    m.lead_management ? 'leads' : false,
+    activities ? 'activities' : false,
+    // A form hangs off an activity, so it is only worth asking when both exist.
+    activities && m.forms ? 'forms' : false,
+    m.field_force ? 'field' : false,
+    m.supply_chain ? 'supply' : false,
+    m.expenses ? 'expenses' : false,
+    // Dashboard tiles are saved through /crm/dashboard-layouts, field-force tiles included, so without
+    // the crm module there is nothing this step could actually arrange.
+    m.lead_management ? 'insights' : false,
+    'build',
+    'done',
+  ];
+  return steps.filter((s): s is StepId => !!s);
+}
+
+export const isStepId = (v: unknown): v is StepId => typeof v === 'string' && (STEP_IDS as readonly string[]).includes(v);
+
+// ── Answers ──────────────────────────────────────────────────────────────────
+
+export const MAX_ANSWERS_BYTES = 200 * 1024;
+
+/**
+ * Merge a save into what is already stored. Only known steps are kept, and only steps this client is
+ * actually asked — an answer for a module they do not have is dropped rather than stored, so nothing
+ * downstream can be talked into configuring it.
+ */
+export function mergeAnswers(
+  existing: Record<string, unknown> | null | undefined,
+  incoming: unknown,
+  allowed: readonly StepId[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const prior = existing && typeof existing === 'object' ? existing : {};
+  for (const key of Object.keys(prior)) if (allowed.includes(key as StepId)) out[key] = (prior as Record<string, unknown>)[key];
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return out;
+  for (const [key, value] of Object.entries(incoming as Record<string, unknown>)) {
+    if (!allowed.includes(key as StepId)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export const JOB_ID = /^[a-z0-9][a-z0-9_.:-]{0,79}$/;
+
+// ── Catalogues the drafts are held to ────────────────────────────────────────
+
+/** Custom-field types a drafted lead form may use — a deliberately small, safe slice of the real set. */
+export const DRAFT_FIELD_TYPES = ['text', 'longtext', 'number', 'currency', 'date', 'select', 'multiselect', 'boolean', 'phone', 'email'] as const;
+export type DraftFieldType = typeof DRAFT_FIELD_TYPES[number];
+
+/** Form-builder question types a drafted form may use (the builder's own `qtype` values). */
+export const DRAFT_QTYPES = ['short_text', 'long_text', 'number', 'phone', 'dropdown', 'radio', 'checkbox', 'yes_no', 'rating', 'image', 'location', 'signature'] as const;
+export type DraftQType = typeof DRAFT_QTYPES[number];
+
+/** What a field team does. `type` is the `activity_type` enum value the activities table accepts. */
+export const ACTIVITY_CATALOGUE: ReadonlyArray<{ id: string; label: string; hint: string; type: string; icon: string }> = [
+  { id: 'visit',      label: 'Customer or outlet visits',      hint: 'The everyday call on a shop, dealer or site',     type: 'VISIT',    icon: '🏪' },
+  { id: 'order',      label: 'Order taking',                   hint: 'Booking what the customer wants on the spot',     type: 'VISIT',    icon: '🧾' },
+  { id: 'merch',      label: 'Merchandising and display checks', hint: 'Shelf share, POSM, how the product is shown',   type: 'OTHER',    icon: '🗂️' },
+  { id: 'stock',      label: 'Stock checks',                   hint: 'What is on the shelf and in the back room',       type: 'OTHER',    icon: '📦' },
+  { id: 'collection', label: 'Payment collection',             hint: 'Cash, cheque or UPI against an invoice',          type: 'OTHER',    icon: '💰' },
+  { id: 'demo',       label: 'Product demos',                  hint: 'Showing it working to a buyer',                   type: 'DEMO',     icon: '🎯' },
+  { id: 'sampling',   label: 'Sampling',                       hint: 'Handing out trials and noting the response',      type: 'SAMPLING', icon: '🧪' },
+  { id: 'survey',     label: 'Market surveys',                 hint: 'Competitor prices, what is selling, feedback',    type: 'SURVEY',   icon: '📋' },
+  { id: 'service',    label: 'Service and installation',       hint: 'Fitting, repairing or inspecting on site',        type: 'OTHER',    icon: '🛠️' },
+  { id: 'recruit',    label: 'Signing up new dealers',         hint: 'Adding a new outlet or partner to your network',  type: 'OTHER',    icon: '🤝' },
+  { id: 'meeting',    label: 'Meetings and training',          hint: 'Dealer meets, team huddles, product training',    type: 'OTHER',    icon: '🎓' },
+];
+export const ACTIVITY_IDS = ACTIVITY_CATALOGUE.map((a) => a.id);
+
+export interface DraftField { label: string; field_key: string; field_type: DraftFieldType; options?: string[] }
+export interface DraftStage { name: string; stage_type: 'open' | 'won' | 'lost'; probability: number }
+export interface LeadDraft { fields: DraftField[]; stages: DraftStage[]; source: 'ai' | 'template' }
+
+export interface DraftQuestion { label: string; qtype: DraftQType; options?: string[]; is_required: boolean }
+export interface DraftForm { activity: string; title: string; description: string; questions: DraftQuestion[] }
+export interface FormsDraft { forms: DraftForm[]; source: 'ai' | 'template' }
+
+// ── Sanitisers ───────────────────────────────────────────────────────────────
+
+const clean = (v: unknown, max: number): string => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/** "Monthly offtake (₹)" -> "monthly_offtake". The custom-field key must match ^[a-z][a-z0-9_]*$. */
+export function slugKey(label: string): string {
+  const s = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+  if (!s) return '';
+  return /^[a-z]/.test(s) ? s : `f_${s}`;
+}
+
+const optionList = (v: unknown, max = 12): string[] => {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of v) {
+    const o = clean(raw, 60);
+    if (!o || seen.has(o.toLowerCase())) continue;
+    seen.add(o.toLowerCase());
+    out.push(o);
+    if (out.length >= max) break;
+  }
+  return out;
+};
+
+/** Built-in lead columns: a draft that re-invents one of these would show the rep the same box twice. */
+const BUILTIN_LEAD_KEYS = new Set([
+  'name', 'first_name', 'last_name', 'full_name', 'mobile', 'phone', 'email', 'company', 'title', 'city', 'state',
+  'country', 'address', 'source', 'lead_source', 'status', 'owner', 'notes', 'industry', 'pincode', 'postal_code',
+]);
+
+export const MAX_DRAFT_FIELDS = 8;
+export const MAX_DRAFT_STAGES = 7;
+
+export function sanitiseLeadDraft(raw: unknown): { fields: DraftField[]; stages: DraftStage[] } {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const fields: DraftField[] = [];
+  const keys = new Set<string>();
+  for (const f of Array.isArray(obj.fields) ? obj.fields : []) {
+    if (!f || typeof f !== 'object') continue;
+    const r = f as Record<string, unknown>;
+    const label = clean(r.label, 60);
+    const key = slugKey(label);
+    if (!label || !key || keys.has(key) || BUILTIN_LEAD_KEYS.has(key)) continue;
+    const type = (DRAFT_FIELD_TYPES as readonly string[]).includes(String(r.field_type)) ? (r.field_type as DraftFieldType) : 'text';
+    const options = optionList(r.options);
+    // A choice field with fewer than two options is not a choice; fall back to free text.
+    const needsOptions = type === 'select' || type === 'multiselect';
+    const field: DraftField = needsOptions && options.length < 2
+      ? { label, field_key: key, field_type: 'text' }
+      : needsOptions ? { label, field_key: key, field_type: type, options } : { label, field_key: key, field_type: type };
+    keys.add(key);
+    fields.push(field);
+    if (fields.length >= MAX_DRAFT_FIELDS) break;
+  }
+
+  const stages: DraftStage[] = [];
+  const names = new Set<string>();
+  for (const s of Array.isArray(obj.stages) ? obj.stages : []) {
+    const name = clean(typeof s === 'string' ? s : (s as Record<string, unknown> | null)?.name, 40);
+    if (!name || names.has(name.toLowerCase())) continue;
+    names.add(name.toLowerCase());
+    stages.push({ name, stage_type: 'open', probability: 50 });
+    if (stages.length >= MAX_DRAFT_STAGES) break;
+  }
+  return { fields, stages: gradeStages(stages) };
+}
+
+/**
+ * Give a list of stage names sensible probabilities and exactly one closing stage. The last stage is the
+ * win; probability climbs evenly towards it and is capped at 99, which is what the stage schema allows.
+ */
+export function gradeStages(stages: DraftStage[]): DraftStage[] {
+  if (!stages.length) return stages;
+  const n = stages.length;
+  return stages.map((s, i) => {
+    const last = i === n - 1;
+    const probability = last ? 99 : Math.max(5, Math.min(90, Math.round(((i + 1) / n) * 90)));
+    return { name: s.name, stage_type: last ? 'won' : 'open', probability };
+  });
+}
+
+export const MAX_FORM_QUESTIONS = 10;
+
+export function sanitiseFormsDraft(raw: unknown, activities: readonly string[]): DraftForm[] {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const wanted = activities.filter((a) => ACTIVITY_IDS.includes(a));
+  const forms: DraftForm[] = [];
+  const seen = new Set<string>();
+  for (const f of Array.isArray(obj.forms) ? obj.forms : []) {
+    if (!f || typeof f !== 'object') continue;
+    const r = f as Record<string, unknown>;
+    const activity = String(r.activity ?? '');
+    // One form per activity the client actually chose — never a form for something they did not pick.
+    if (!wanted.includes(activity) || seen.has(activity)) continue;
+    const title = clean(r.title, 60);
+    if (!title) continue;
+    const questions: DraftQuestion[] = [];
+    const labels = new Set<string>();
+    for (const q of Array.isArray(r.questions) ? r.questions : []) {
+      if (!q || typeof q !== 'object') continue;
+      const qr = q as Record<string, unknown>;
+      const label = clean(qr.label, 90);
+      if (!label || labels.has(label.toLowerCase())) continue;
+      let qtype = (DRAFT_QTYPES as readonly string[]).includes(String(qr.qtype)) ? (qr.qtype as DraftQType) : 'short_text';
+      const options = optionList(qr.options, 10);
+      const needsOptions = qtype === 'dropdown' || qtype === 'radio' || qtype === 'checkbox';
+      if (needsOptions && options.length < 2) qtype = 'short_text';
+      labels.add(label.toLowerCase());
+      questions.push(needsOptions && options.length >= 2
+        ? { label, qtype, options, is_required: qr.is_required === true }
+        : { label, qtype, is_required: qr.is_required === true });
+      if (questions.length >= MAX_FORM_QUESTIONS) break;
+    }
+    if (!questions.length) continue;
+    seen.add(activity);
+    forms.push({ activity, title, description: clean(r.description, 160), questions });
+  }
+  return forms;
+}
+
+// ── Templates: what is used when the AI is unavailable ───────────────────────
+
+const T = (label: string, field_type: DraftFieldType = 'text', options?: string[]): DraftField =>
+  ({ label, field_key: slugKey(label), field_type, ...(options ? { options } : {}) });
+
+export const INDUSTRIES: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'fmcg', label: 'FMCG / Consumer goods' },
+  { id: 'building', label: 'Building materials' },
+  { id: 'pharma', label: 'Pharma / Healthcare' },
+  { id: 'finance', label: 'Insurance / Finance' },
+  { id: 'realty', label: 'Real estate' },
+  { id: 'solar', label: 'Solar / Energy' },
+  { id: 'agri', label: 'Agriculture / Agri-inputs' },
+  { id: 'auto', label: 'Automotive' },
+  { id: 'other', label: 'Something else' },
+];
+export const INDUSTRY_IDS = INDUSTRIES.map((i) => i.id);
+
+const LEAD_TEMPLATES: Record<string, { fields: DraftField[]; stages: string[] }> = {
+  fmcg: {
+    fields: [T('Outlet type', 'select', ['Kirana', 'Supermarket', 'Wholesaler', 'Pharmacy', 'HoReCa']), T('Monthly offtake', 'currency'), T('Brands stocked', 'text'), T('Preferred distributor', 'text'), T('Cold storage available', 'boolean')],
+    stages: ['New', 'Contacted', 'Sampling', 'First order', 'Repeat buyer'],
+  },
+  building: {
+    fields: [T('Project type', 'select', ['Residential', 'Commercial', 'Infrastructure', 'Industrial']), T('Site stage', 'select', ['Foundation', 'Structure', 'Finishing']), T('Tonnage required', 'number'), T('Architect or contractor', 'text'), T('Expected purchase date', 'date')],
+    stages: ['New', 'Site visit', 'Quote sent', 'Negotiation', 'Won'],
+  },
+  pharma: {
+    fields: [T('Speciality', 'text'), T('Clinic or hospital', 'text'), T('Patients per day', 'number'), T('Brands prescribed today', 'text'), T('Best time to visit', 'text')],
+    stages: ['New', 'Detailed', 'Sample given', 'Prescribing', 'Advocate'],
+  },
+  finance: {
+    fields: [T('Product interest', 'select', ['Life', 'Health', 'Motor', 'Loan', 'Investment']), T('Annual income band', 'select', ['Under 5L', '5L to 10L', '10L to 25L', 'Above 25L']), T('Existing policies', 'text'), T('Best time to call', 'text')],
+    stages: ['New', 'Needs analysis', 'Proposal', 'Documents', 'Issued'],
+  },
+  realty: {
+    fields: [T('Budget range', 'select', ['Under 50L', '50L to 1Cr', '1Cr to 2Cr', 'Above 2Cr']), T('Configuration', 'select', ['1 BHK', '2 BHK', '3 BHK', 'Villa', 'Plot']), T('Preferred location', 'text'), T('Possession timeline', 'text'), T('Loan required', 'boolean')],
+    stages: ['New', 'Site visit', 'Shortlisted', 'Booking', 'Registered'],
+  },
+  solar: {
+    fields: [T('Roof area in sq ft', 'number'), T('Sanctioned load in kW', 'number'), T('Monthly electricity bill', 'currency'), T('Property type', 'select', ['Home', 'Housing society', 'Commercial', 'Industrial'])],
+    stages: ['New', 'Site survey', 'Proposal', 'Subsidy filed', 'Installed'],
+  },
+  agri: {
+    fields: [T('Land holding in acres', 'number'), T('Main crop', 'text'), T('Irrigation', 'select', ['Rainfed', 'Borewell', 'Canal', 'Drip']), T('Current input brand', 'text'), T('Season', 'select', ['Kharif', 'Rabi', 'Zaid'])],
+    stages: ['New', 'Farm visit', 'Demo plot', 'Order placed', 'Repeat season'],
+  },
+  auto: {
+    fields: [T('Vehicle of interest', 'text'), T('Exchange vehicle', 'boolean'), T('Finance required', 'boolean'), T('Expected purchase date', 'date'), T('Test drive taken', 'boolean')],
+    stages: ['New', 'Test drive', 'Quotation', 'Booking', 'Delivered'],
+  },
+  other: {
+    fields: [T('Requirement', 'longtext'), T('Budget', 'currency'), T('Decision maker', 'text'), T('Expected close date', 'date')],
+    stages: ['New', 'Contacted', 'Qualified', 'Proposal', 'Won'],
+  },
+};
+
+export function leadTemplate(industry: string | null | undefined): LeadDraft {
+  const t = LEAD_TEMPLATES[String(industry ?? '')] ?? LEAD_TEMPLATES.other;
+  return {
+    fields: t.fields.map((f) => ({ ...f })),
+    stages: gradeStages(t.stages.map((name) => ({ name, stage_type: 'open' as const, probability: 50 }))),
+    source: 'template',
+  };
+}
+
+const Q = (label: string, qtype: DraftQType = 'short_text', is_required = false, options?: string[]): DraftQuestion =>
+  ({ label, qtype, is_required, ...(options ? { options } : {}) });
+
+const FORM_TEMPLATES: Record<string, { title: string; description: string; questions: DraftQuestion[] }> = {
+  visit: { title: 'Visit report', description: 'What happened on the call, in under a minute.', questions: [Q('Who did you meet?', 'short_text', true), Q('Purpose of the visit', 'dropdown', true, ['Routine call', 'New product', 'Complaint', 'Follow-up']), Q('What did you discuss?', 'long_text'), Q('Is a follow-up needed?', 'yes_no', true), Q('Photo of the outlet', 'image')] },
+  order: { title: 'Order note', description: 'What the customer asked for, before it is booked.', questions: [Q('Products requested', 'long_text', true), Q('Approximate order value', 'number', true), Q('Delivery needed by', 'short_text'), Q('Payment terms agreed', 'radio', false, ['Advance', 'On delivery', 'Credit']), Q('Customer signature', 'signature')] },
+  merch: { title: 'Display check', description: 'How your product looks on the shelf today.', questions: [Q('Photo of the shelf', 'image', true), Q('Is our product at eye level?', 'yes_no', true), Q('Share of shelf', 'radio', true, ['Less than a quarter', 'About half', 'More than half']), Q('POSM in place', 'checkbox', false, ['Standee', 'Shelf strip', 'Poster', 'Dangler']), Q('Anything missing?', 'long_text')] },
+  stock: { title: 'Stock check', description: 'What is available, and what is about to run out.', questions: [Q('Is stock available today?', 'yes_no', true), Q('Fast-moving items running low', 'long_text'), Q('Near-expiry stock seen?', 'yes_no'), Q('Photo of the stock', 'image'), Q('Days of stock left', 'number')] },
+  collection: { title: 'Collection receipt', description: 'Proof of what was collected, and how.', questions: [Q('Amount collected', 'number', true), Q('Paid by', 'radio', true, ['Cash', 'Cheque', 'UPI', 'Bank transfer']), Q('Reference or cheque number', 'short_text'), Q('Photo of the cheque or receipt', 'image'), Q('Balance still due', 'number')] },
+  demo: { title: 'Demo report', description: 'Who saw it, and how they reacted.', questions: [Q('Product demonstrated', 'short_text', true), Q('Who attended?', 'short_text', true), Q('How interested were they?', 'rating', true), Q('Objections raised', 'long_text'), Q('Next step agreed', 'short_text')] },
+  sampling: { title: 'Sampling log', description: 'What was handed out, and the response.', questions: [Q('Samples given', 'number', true), Q('Product sampled', 'short_text', true), Q('Response', 'radio', true, ['Liked it', 'Neutral', 'Did not like it']), Q('Will they buy?', 'yes_no'), Q('Photo', 'image')] },
+  survey: { title: 'Market survey', description: 'What the market is doing this week.', questions: [Q('Competitor brands seen', 'long_text', true), Q('Competitor price', 'number'), Q('Any new scheme running?', 'yes_no'), Q('What customers are asking for', 'long_text'), Q('Photo of the competitor display', 'image')] },
+  service: { title: 'Service report', description: 'What was done on site, signed off by the customer.', questions: [Q('Type of work', 'dropdown', true, ['Installation', 'Repair', 'Inspection', 'Maintenance']), Q('Work carried out', 'long_text', true), Q('Parts used', 'short_text'), Q('Photo after the work', 'image', true), Q('Customer signature', 'signature', true), Q('How satisfied is the customer?', 'rating')] },
+  recruit: { title: 'New dealer form', description: 'Everything needed to start supplying a new partner.', questions: [Q('Shop or firm name', 'short_text', true), Q('Owner name', 'short_text', true), Q('Mobile number', 'phone', true), Q('Shop location', 'location', true), Q('Photo of the shop front', 'image', true), Q('Expected monthly purchase', 'number')] },
+  meeting: { title: 'Meeting note', description: 'Who was there and what was decided.', questions: [Q('Topic', 'short_text', true), Q('Number of people', 'number', true), Q('Key points', 'long_text'), Q('Group photo', 'image')] },
+};
+
+export function formsTemplate(activities: readonly string[]): FormsDraft {
+  const forms: DraftForm[] = [];
+  const seen = new Set<string>();
+  for (const a of activities) {
+    const t = FORM_TEMPLATES[a];
+    if (!t || seen.has(a)) continue;
+    seen.add(a);
+    forms.push({ activity: a, title: t.title, description: t.description, questions: t.questions.map((q) => ({ ...q })) });
+  }
+  return { forms, source: 'template' };
+}
+
+// ── Teaching KINI the business ───────────────────────────────────────────────
+
+/**
+ * A short plain-text profile of the client, built from their own answers, that becomes KINI's standing
+ * context (`ai_domain_context`). Only what they actually said goes in — nothing is inferred — so KINI
+ * does not go on to state a guess back to them as fact.
+ */
+export function businessProfileText(clientName: string, answers: Record<string, unknown> | null | undefined): string {
+  const a = (answers ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const biz = a.business ?? {};
+  const lines: string[] = [];
+  const name = clean(clientName, 80);
+  const about = clean(biz.description, 600);
+  if (about) lines.push(`${name || 'This company'}: ${about}`);
+  const industry = INDUSTRIES.find((i) => i.id === biz.industry);
+  if (industry && industry.id !== 'other') lines.push(`Industry: ${industry.label}.`);
+  if (biz.sell_to === 'b2b') lines.push('They sell to businesses.');
+  else if (biz.sell_to === 'b2c') lines.push('They sell to consumers.');
+  else if (biz.sell_to === 'both') lines.push('They sell to both businesses and consumers.');
+  const regions = clean(biz.regions, 200);
+  if (regions) lines.push(`They operate in: ${regions}.`);
+  const cycle = clean(biz.sales_cycle, 40);
+  if (cycle) lines.push(`A typical sale takes ${cycle}.`);
+  const people = clean(biz.field_title, 40);
+  if (people) lines.push(`They call their field staff "${people}".`);
+  const qualify = clean(a.leads?.qualified, 300);
+  if (qualify) lines.push(`A lead worth chasing: ${qualify}`);
+  const acts = Array.isArray(a.activities?.selected) ? (a.activities?.selected as unknown[]) : [];
+  const actLabels = acts.map((id) => ACTIVITY_CATALOGUE.find((c) => c.id === id)?.label).filter(Boolean);
+  if (actLabels.length) lines.push(`Their field team does: ${actLabels.join(', ').toLowerCase()}.`);
+  const channel = clean(a.supply?.channel, 20);
+  if (channel === 'distributors') lines.push('They sell through distributors who supply retailers.');
+  else if (channel === 'dealers') lines.push('They sell to dealers directly.');
+  else if (channel === 'van') lines.push('They run van sales.');
+  return lines.join('\n').slice(0, 2000);
+}
