@@ -310,6 +310,20 @@ describe('POST /deals/:id/line-items (connected-B2B)', () => {
     expect(lines(d.id)[2].custom_fields).toEqual({});
   });
 
+  it("snapshots a product's free-text make onto the line so the deal reflects it (no master Make)", async () => {
+    const d = deal();
+    // Products now store the manufacturer as the free-text `make` (no master make_id). The line must still
+    // carry that make as make_name, else the deal shows "None" even though the product has a make.
+    const p = product('M1', { make: 'MAC' });
+    const res = await post(`/crm/deals/${d.id}/line-items`, { product_id: p.id });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ make_id: null, make_name: 'MAC' });
+    // An explicit master make still wins over the product's free text.
+    const m = tax('crm_makes', 'Festo');
+    const explicit = await post(`/crm/deals/${d.id}/line-items`, { product_id: p.id, make_id: m.id });
+    expect(explicit.body).toMatchObject({ make_id: m.id, make_name: 'Festo' });
+  });
+
   it('a product without make / brand columns, or pointing at a deleted make, gives no default', async () => {
     const d = deal(); const gone = tax('crm_makes', 'Old', { deleted_at: '2026-01-01T00:00:00Z' });
     const bare = product('B1'); // no make_id / brand_id keys at all (column missing)

@@ -1972,7 +1972,23 @@ leads.get('/:id/deals', wrap(async (req, res) => res.json(
 // to one lead — so strip the geo keys, exactly as /:id/activities does.
 leads.get('/:id/contacts', wrap(async (req, res) => {
   const { city: _c, state: _s, district: _d, block: _b, ...rest } = req.query as Record<string, unknown>;
-  return res.json(await crud.list('crm_contacts', orgId(req), { lead_id: req.params.id, ...rest }));
+  const leadId = req.params.id;
+  // Contacts captured directly on the lead (crm_contacts.lead_id) — each carries its requirement text.
+  const rows = await crud.list('crm_contacts', orgId(req), { lead_id: leadId, ...rest }) as Array<Record<string, unknown>>;
+  // PLUS the customer people tagged via "People on this lead" (crm_lead_contacts links), so every customer
+  // contact on the lead shows together in one section instead of being split across two lists. A lead's
+  // people grow over time; they must all be visible here. Best-effort: an unmigrated DB (no links) is a no-op.
+  try {
+    const people = await visitBridge.getLeadContacts(bridgeCtx(req), leadId);
+    const have = new Set(rows.map((c) => c.id as string));
+    const missing = [...new Set(people.map((p) => p.contact_id).filter((v): v is string => !!v && !have.has(v)))];
+    if (missing.length) {
+      const { data: extra } = await supabaseAdmin.from('crm_contacts').select('*')
+        .eq('org_id', orgId(req)).in('id', missing).is('deleted_at', null);
+      for (const c of (extra ?? []) as Array<Record<string, unknown>>) rows.push(c);
+    }
+  } catch { /* links table not present yet: the directly-captured contacts still return */ }
+  return res.json(rows);
 }));
 // The make/product/qty lines captured under this lead's requirement (Spark & Ray).
 // Org-scoped; ordered by capture position so the lead detail renders them in order.
@@ -2601,7 +2617,12 @@ accounts.get('/:id/deals', wrap(async (req, res) => res.json(
 // "no linked leads" (empty list) rather than a 500, matching how owners.helper.ts degrades.
 accounts.get('/:id/leads', wrap(async (req, res) => {
   try {
-    return res.json(await crud.list('crm_leads', orgId(req), { account_id: req.params.id, ...req.query }));
+    const rows = await crud.list('crm_leads', orgId(req), { account_id: req.params.id, ...req.query }) as Array<Record<string, unknown>>;
+    // Stamp the nodal (primary) contact's name so the account's "what's missing" panel can tell a lead
+    // that HAS a contact from one that doesn't — the primary contact lives in crm_lead_contacts, not on
+    // the lead row, so an unstamped list makes every lead read as "missing a contact".
+    await stampPrimaryContactOnLeads(orgId(req), rows);
+    return res.json(rows);
   } catch (e) {
     if (blamesOptional(e as DbError, ['account_id'])) return res.json([]);
     throw e;
