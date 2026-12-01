@@ -356,7 +356,12 @@ export async function buildEngineerScorecard(params: ScorecardParams): Promise<S
     for (let fromRow = 0; ; fromRow += PAGE) {
       const { data, error } = await supabaseAdmin
         .from('crm_deals')
-        .select('id, owner_id, assigned_to, status, stage_id, amount, actual_close_date, created_at')
+        // NB: crm_deals has no `assigned_to` column (unlike crm_leads / crm_activities).
+        // Selecting it made PostgREST reject the whole deal read, so every deal metric
+        // (orders_won / order_value / quoted_value / brands) silently degraded to 0 —
+        // the "scorecard shows no order data" bug. Deals carry only `owner_id`; ownerOf()
+        // reads owner_id and treats a missing assigned_to as null, so this is complete.
+        .select('id, owner_id, status, stage_id, amount, actual_close_date, created_at')
         .eq('org_id', orgId)
         .eq('client_id', clientId)
         .is('deleted_at', null)
