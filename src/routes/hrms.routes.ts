@@ -65,6 +65,7 @@ import talentRoutes from './hrmsTalent.routes';
 import recruitmentRoutes from './hrmsRecruitment.routes';
 import performanceRoutes from './hrmsPerformance.routes';
 import planningRoutes from './hrmsPlanning.routes';
+import contractRoutes from './hrmsContract.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -141,6 +142,9 @@ router.use('/performance', performanceRoutes);
 
 // ── workforce planning: the headcount plan, average CTC, scenarios (phase 15) ─
 router.use('/planning', planningRoutes);
+
+// ── contract labour: contractors, workers, proofs, invoice decisions (phase 16) ─
+router.use('/contract', contractRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
