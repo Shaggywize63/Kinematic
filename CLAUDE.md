@@ -85,6 +85,35 @@ A green typecheck does **not** mean a feature works. Most bugs have been
    capability is wired on iOS/Android where it should appear.
 7. **Verify against real data**; state explicitly what you could not verify.
 
+## Incentives — three engines, pick the right one
+
+There are now three, and they are not interchangeable. Adding a flag to the
+wrong one is the mistake to avoid:
+
+| Engine | Shape | Where |
+|---|---|---|
+| Distribution | flat **percentage of order value** (`incentive_rules.rate_pct`) | `services/distribution/incentive.service.ts` |
+| Fieldpay | **marginal bands on monthly revenue attainment %** | dashboard `lib/hrms/field/types.ts` (`IncentivePlan.bands`) |
+| Unit slabs | **retrospective per-unit rate on a daily count** | `services/incentive/slabEngine.ts` |
+
+"Retrospective" is the thing to understand about the third: reaching a slab
+re-prices EVERY unit sold that day, so 5 packages at the 5-9 rate is 5 x Rs 800
+= Rs 4,000, **not** 4 x Rs 500 + 1 x Rs 800. A `kind: 'referral'` plan pays a
+manager on **each report's own daily count**, never on the team's combined
+total, and `eligible_scopes` (against the user's org-role `data_scope`) decides
+which tier earns — that is how "referral is an ASM benefit, not the Operation
+Head's" is configured rather than compiled in.
+
+Plans are rows in `incentive_slab_plans` (see `migrations/`), per client, so a
+tenant's numbers are never in code. Figures are **derived from won deals on
+read** (`services/incentive/salesIncentive.service.ts`), which is what makes
+"cancelled packages do not qualify" self-enforcing: there is no accrual to
+reverse, and a cancellation can drop the day back to a lower slab. Units come
+from `crm_deal_line_items.quantity` for the plan's product, attributed to the
+deal's `owner_id`, dated by `actual_close_date` (falling back to `close_date`);
+a won deal with neither is surfaced as `undatedWonDeals` rather than silently
+dropped.
+
 ## Build / check
 - `npx tsc --noEmit`.
 
