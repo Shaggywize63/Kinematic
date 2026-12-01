@@ -271,3 +271,16 @@ describe('admin: send all masters and the sync log', () => {
     expect(res.body.data.totals).toEqual({ synced: 3, failed: 3, pending: 3 });
   });
 });
+
+import { resolveCompanyName } from '../src/services/distribution/integrations/tally.onboarding';
+describe('Tally company name', () => {
+  it('matches the short name to the one open company carrying the financial-year suffix', () => {
+    expect(resolveCompanyName('SOLAR SEEDS', ['SOLAR SEEDS - (2024 To 2027)'])).toBe('SOLAR SEEDS - (2024 To 2027)');
+    expect(resolveCompanyName('solar seeds - (2024 to 2027)', ['SOLAR SEEDS - (2024 To 2027)'])).toBe('SOLAR SEEDS - (2024 To 2027)');
+  });
+  it('never guesses between two candidates or from an empty name', () => {
+    expect(resolveCompanyName('SOLAR', ['SOLAR SEEDS - (2024 To 2027)', 'SOLAR AGRO'])).toBeNull();
+    expect(resolveCompanyName('', ['A'])).toBeNull();
+    expect(resolveCompanyName('X', [])).toBeNull();
+  });
+});

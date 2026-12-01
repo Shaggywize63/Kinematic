@@ -72,6 +72,22 @@ export function requiredLedgers(cfg: TallyIntegrationConfig): RequiredLedger[] {
 
 const norm = (s: string) => s.trim().toLowerCase();
 
+/**
+ * The exact Tally company a configured name refers to. Tally adds the financial-year range to the
+ * company name ("SOLAR SEEDS - (2024 To 2027)"), so people type the short name; every voucher sent
+ * to the short name lands nowhere. Returns the open company that equals the name, else the ONE open
+ * company whose name starts with it (case-insensitive), else null (none, or ambiguous).
+ */
+export function resolveCompanyName(wanted: string | null | undefined, open: string[] | null | undefined): string | null {
+  const w = norm(String(wanted ?? ''));
+  const list = (open ?? []).filter(Boolean);
+  if (!w) return null;
+  const exact = list.find(c => norm(c) === w);
+  if (exact) return exact;
+  const prefixed = list.filter(c => norm(c).startsWith(w));
+  return prefixed.length === 1 ? prefixed[0] : null;
+}
+
 export function missingLedgers(cfg: TallyIntegrationConfig, profile: TallyProfile | null): RequiredLedger[] {
   if (!profile?.ledgers) return [];
   const have = new Set(profile.ledgers.map(l => norm(l.name)));

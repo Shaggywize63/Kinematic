@@ -20,7 +20,7 @@ import { pinnedCompany } from '../../services/distribution/integrations/enqueue.
 import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
-  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode,
+  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
@@ -329,10 +329,19 @@ export const agentProfile = asyncHandler<Request>(async (req, res) => {
     stock_item_count: Number.isFinite(b.stock_item_count) ? Number(b.stock_item_count) : undefined,
     party_count: Number.isFinite(b.party_count) ? Number(b.party_count) : undefined,
   };
-  await supabaseAdmin.from('distribution_integrations').update({
+  const upd: Record<string, unknown> = {
     tally_profile: profile, tally_profile_at: new Date().toISOString(),
     agent_version: str(b.agent_version, 40) ?? null, last_seen_at: new Date().toISOString(),
-  }).eq('id', integ.id);
+  };
+  // A short company name ("SOLAR SEEDS") that matches exactly one open company in Tally
+  // ("SOLAR SEEDS - (2024 To 2027)") is corrected to Tally's exact name, so vouchers reach it.
+  const configured = (integ.config?.company_name ?? '').trim();
+  const exact = resolveCompanyName(configured, profile.companies);
+  if (configured && exact && exact !== configured) {
+    upd.config = { ...(integ.config ?? {}), company_name: exact };
+    logger.info({ integration_id: integ.id, from: configured, to: exact }, 'tally: company name matched to the open Tally company');
+  }
+  await supabaseAdmin.from('distribution_integrations').update(upd).eq('id', integ.id);
   res.status(200).json({ ok: true });
 });
 
