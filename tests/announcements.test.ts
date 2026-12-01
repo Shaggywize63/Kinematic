@@ -14,7 +14,7 @@
  *   - suppression is NOT bypassed, because this is an announcement and not a transactional email.
  */
 import {
-  classifyEmail, listClientAdminRecipients, renderNewDesignEmail, sendNewDesignAnnouncement,
+  classifyEmail, greetingName, listClientAdminRecipients, renderNewDesignEmail, sendNewDesignAnnouncement,
 } from '../src/services/announcements.service';
 
 const sendEmail = jest.fn();
@@ -158,6 +158,55 @@ describe('listClientAdminRecipients', () => {
 });
 
 // ── the message ──────────────────────────────────────────────────────────────
+
+describe('greetingName', () => {
+  // Every case below is a REAL `users.name` from the Kinematic tenant's client admins.
+  test('greets a person by their given name', () => {
+    expect(greetingName('Rahul Nikam', 'Allergenix Diagnostic')).toBe('Rahul');
+    expect(greetingName('Takahito Tanifuji', 'Konica Minolta')).toBe('Takahito');
+    expect(greetingName('Mitali', 'Aadinath Peripherals & Consumables')).toBe('Mitali');
+    expect(greetingName('Vijay C', 'Bahwancy')).toBe('Vijay');
+  });
+
+  test('falls back to "there" when the name field holds the COMPANY', () => {
+    expect(greetingName('Quick Pure Foods and Beverage Pvt Ltd', 'Quick Pure Foods and Beverage Pvt Ltd')).toBe('there');
+    expect(greetingName('EFocus Admin', 'EFocus Instruments')).toBe('there');
+    expect(greetingName('Agrisynx Admin', 'Agrisynx Corporation pvt ltd')).toBe('there');
+  });
+
+  test('falls back to "there" when it holds a ROLE', () => {
+    expect(greetingName('Agni-admin', 'Spark and Ray')).toBe('there');
+    expect(greetingName('Quick Pure Admin', 'Quick Pure Foods and Beverage Pvt Ltd')).toBe('there');
+    expect(greetingName('admin', 'Bright Kid Mont')).toBe('there');
+    expect(greetingName('Support Team', 'Anyone')).toBe('there');
+  });
+
+  test('falls back on anything that is not a name at all', () => {
+    expect(greetingName('', 'X')).toBe('there');
+    expect(greetingName(null)).toBe('there');
+    expect(greetingName('   ')).toBe('there');
+    expect(greetingName('A', 'X')).toBe('there');               // one letter reads as an initial
+    expect(greetingName('user1234', 'X')).toBe('there');        // digits
+    expect(greetingName('x'.repeat(40), 'X')).toBe('there');
+  });
+
+  test('keeps the marks real names carry', () => {
+    expect(greetingName("O'Brien Smith")).toBe("O'Brien");
+    expect(greetingName('Jean-Luc Picard')).toBe('Jean-Luc');
+    expect(greetingName('José Álvarez')).toBe('José');
+    expect(greetingName('अनुराग दत्ता')).toBe('अनुराग');
+  });
+
+  test('the email uses it, so no customer is greeted by their own company name', () => {
+    const { html, text } = renderNewDesignEmail({
+      recipientName: 'Quick Pure Foods and Beverage Pvt Ltd',
+      clientName: 'Quick Pure Foods and Beverage Pvt Ltd',
+    });
+    expect(html).toContain('Hello there');
+    expect(html).not.toContain('Hello Quick');
+    expect(text).toContain('Hello there');
+  });
+});
 
 describe('renderNewDesignEmail', () => {
   test('says what it is, how to switch back, and links to the tour', () => {
