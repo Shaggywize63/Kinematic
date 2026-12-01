@@ -3,6 +3,7 @@ import type { Row } from '../payroll/common';
 import { invalid, notFound } from '../payroll/common';
 import { logger } from '../../../lib/logger';
 import { candidateOut, groupBy, logOut, openingOut } from './mapping';
+import { approvedFor } from '../planning/planning.service';
 import {
   canMove, headcountRoom, isLiveOpening, needHoldReason, needRejectNote, normaliseMobile, seatsLeft, todayIst,
   validateCandidateName, validateCandidateNumbers, validateConversionAge, validateEmail, validateOffer, validateOpening,
@@ -17,10 +18,11 @@ import {
 // headcount plan and a candidate is a real person's application, so inventing either would put invented hiring in front
 // of an administrator. Live mode starts empty and the page says so.
 //
-// What this slice does NOT own: the workforce plan (still browser-local — see engine.ts headcountRoom for exactly which
-// part of the approved-seats check is the server's and which the caller declares) and the EMPLOYEE record. Converting a
-// candidate does not create an employee here; the dashboard's existing lifecycle path does that and hands this call the
-// employee id, so there stays one way into hrms_employees.
+// THE APPROVED-SEATS CHECK IS WHOLLY THE SERVER'S since phase 15: the workforce plan lives in hrms_planning_lines, so
+// assertRoom reads what the plan approves instead of taking it from the request (engine.ts headcountRoom records what
+// changed). What this slice still does not own is the EMPLOYEE record: converting a candidate does not create an
+// employee here; the dashboard's existing lifecycle path does that and hands this call the employee id, so there stays
+// one way into hrms_employees.
 
 const OP = 'hrms_recruitment_openings';
 const AP = 'hrms_recruitment_approvals';
@@ -102,19 +104,20 @@ const addMove = (s: HrmsScope, candidateId: unknown, from: Stage | null, to: Sta
   db().from(MV).insert({ ...scopeCols(s), candidate_id: candidateId, from_stage: from, to_stage: to, on_date: on, by_name: s.actor, reason, note: note.trim() });
 
 // ───────────────────────────── the approved-seats check ─────────────────────────────
-export interface PlanDeclaration {
-  has_line?: boolean;
-  approved?: number;
-  fy_end_label?: string;
-  department_name?: string;
-  location_name?: string;
+/** A department's or location's own name, for the refusal sentence. Missing row -> the dashboard's generic wording. */
+async function nameOf(s: HrmsScope, table: string, id: string | null, fallback: string): Promise<string> {
+  if (!id) return fallback;
+  const row = must(await scoped(db().from(table).select('name'), s).eq('id', id).maybeSingle()) as Row | null;
+  return String(row?.name ?? '').trim() || fallback;
 }
 
 /**
- * The dashboard's openingRoom, with `committed` and `otherUnfilled` counted here and the plan figure declared by the
- * caller (engine.ts headcountRoom says why). Throws the dashboard's own message when there is not enough room.
+ * The dashboard's openingRoom, with EVERY figure counted here: `committed` and `otherUnfilled` from this slice's own
+ * rows, and `approved` / `hasLine` from the workforce plan (phase 15, planning.service → approvedFor). The names in the
+ * sentence are read from the masters too, so nothing a caller sends can change the outcome or the wording. Throws the
+ * dashboard's own message when there is not enough room.
  */
-async function assertRoom(s: HrmsScope, opening: Row, plan: PlanDeclaration | undefined, prefix: string): Promise<void> {
+async function assertRoom(s: HrmsScope, opening: Row, prefix: string): Promise<void> {
   const deptId = opening.department_id ? String(opening.department_id) : null;
   const locId = opening.location_id ? String(opening.location_id) : null;
 
@@ -145,19 +148,22 @@ async function assertRoom(s: HrmsScope, opening: Row, plan: PlanDeclaration | un
       .reduce((sum, x) => sum + seatsLeft({ headcount: Number(x.headcount ?? 0), filled: Number(x.filled ?? 0) }), 0);
   }
 
+  // What the WORKFORCE PLAN approves for that department and location by the year end, and the names for the sentence.
+  const [seats, department, location] = await Promise.all([
+    approvedFor(s, deptId, locId),
+    nameOf(s, 'hrms_departments', deptId, 'this department'),
+    nameOf(s, 'hrms_locations', locId, 'this location'),
+  ]);
+
   const check = headcountRoom(
     {
-      hasLine: plan?.has_line === true,
-      approved: Math.max(0, Math.round(plan?.approved ?? 0)),
+      hasLine: seats.hasLine,
+      approved: Math.max(0, Math.round(seats.approved)),
       committed,
       otherUnfilled,
       need: seatsLeft({ headcount: Number(opening.headcount ?? 0), filled: Number(opening.filled ?? 0) }),
     },
-    {
-      department: plan?.department_name?.trim() || 'this department',
-      location: plan?.location_name?.trim() || 'this location',
-      fyEndLabel: plan?.fy_end_label?.trim() || FY_END_LABEL,
-    },
+    { department, location, fyEndLabel: FY_END_LABEL },
   );
   if (!check.ok) throw invalid(prefix ? `${prefix} ${check.message}` : check.message);
 }
@@ -196,7 +202,6 @@ export interface OpeningInput {
   headcount: number;
   band_min: number;
   band_max: number;
-  plan?: PlanDeclaration;
 }
 
 /** Create or edit an opening. The dashboard's saveOpening. */
@@ -234,7 +239,7 @@ export async function saveOpening(s: HrmsScope, input: OpeningInput): Promise<Ro
   if (existing) {
     // A live opening cannot grow past what the plan approves — checked against the headcount being saved.
     if (isLiveOpening(String(existing.status))) {
-      await assertRoom(s, { ...existing, ...cols }, input.plan, '');
+      await assertRoom(s, { ...existing, ...cols }, '');
     }
     const upd = await scoped(db().from(OP).update({ ...cols, updated_at: new Date().toISOString() }), s).eq('id', existing.id).select('*').single();
     if (upd.error) throw fail(upd.error);
@@ -289,14 +294,14 @@ export async function submitOpening(s: HrmsScope, id: string, note: string): Pro
 }
 
 /** Approve or reject a pending opening. The dashboard's decideOpening. */
-export async function decideOpening(s: HrmsScope, id: string, decision: 'approve' | 'reject', note: string, plan?: PlanDeclaration): Promise<Row> {
+export async function decideOpening(s: HrmsScope, id: string, decision: 'approve' | 'reject', note: string): Promise<Row> {
   const o = await mustOpening(s, id);
   if (String(o.status) !== 'pending_approval') throw invalid('This opening is not waiting for approval.');
   if (decision === 'reject') {
     const r = needRejectNote(note);
     if (r) throw invalid(r);
   } else {
-    await assertRoom(s, o, plan, 'Cannot go live.');
+    await assertRoom(s, o, 'Cannot go live.');
   }
 
   const today = todayIst();
@@ -328,10 +333,10 @@ export async function holdOpening(s: HrmsScope, id: string, reason: string): Pro
 }
 
 /** Take an opening off hold. The dashboard's resumeOpening. */
-export async function resumeOpening(s: HrmsScope, id: string, plan?: PlanDeclaration): Promise<Row> {
+export async function resumeOpening(s: HrmsScope, id: string): Promise<Row> {
   const o = await mustOpening(s, id);
   if (String(o.status) !== 'on_hold') throw invalid('This opening is not on hold.');
-  await assertRoom(s, o, plan, 'Cannot resume.');
+  await assertRoom(s, o, 'Cannot resume.');
 
   const today = todayIst();
   const upd = await scoped(db().from(OP).update({ status: 'open', hold_reason: '', updated_at: new Date().toISOString() }), s).eq('id', id).select('*').single();

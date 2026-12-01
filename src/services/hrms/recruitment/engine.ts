@@ -56,13 +56,12 @@ export function validateOpening(o: OpeningFields): string | null {
 /**
  * The approved-headcount arithmetic, as the dashboard's headcountRoom states it.
  *
- * WHAT THE SERVER KNOWS AND WHAT IT DOES NOT. `committed` (people there or joining by the year end) and `otherUnfilled`
- * (seats held by the department's other live openings) are counted on the server from its own rows. `approved` — what the
- * WORKFORCE PLAN allows for that department and location — cannot be: workforce planning is still a browser-local slice
- * of the same area store (a later phase moves it), so the caller declares it and `has_line` says whether a plan line
- * exists at all. Until planning is server-side, a caller could therefore declare a larger `approved` than their plan
- * holds; the seat accounting that protects the DATA (filled <= headcount, other openings' seats, one conversion per
- * candidate) is the server's own and is not declarable. This is written down rather than papered over.
+ * EVERY FIGURE HERE IS THE SERVER'S OWN. `committed` (people there or joining by the year end) and `otherUnfilled`
+ * (seats held by the department's other live openings) are counted from its own rows, and since phase 15 so is
+ * `approved` — what the WORKFORCE PLAN allows for that department and location — read from hrms_planning_lines /
+ * _cells by planning.service's approvedFor(), with `hasLine` saying whether a plan line exists at all. Phase 13 had to
+ * take `approved` from the request because planning lived only in the browser, which meant a caller could declare a
+ * larger figure than their plan held. That is closed: nothing in this check is declarable any more.
  */
 export interface RoomInput {
   hasLine: boolean;

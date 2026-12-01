@@ -54,6 +54,13 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_perf_review_forms', cols: ['review_id', 'which'], name: 'hrms_perf_form_review_which_uq' },
   { table: 'hrms_perf_feedback', cols: ['review_id', 'reviewer_id'], name: 'hrms_perf_fb_review_rev_uq' },
   { table: 'hrms_perf_threads', cols: ['org_id', 'manager_id', 'report_id'], name: 'hrms_perf_thread_pair_uq' },
+  // Workforce planning (phase 15). The real settings index is on lower(btrim(key)); the services only ever write the
+  // one lower-case key, so comparing raw values matches it here.
+  { table: 'hrms_planning_lines', cols: ['org_id', 'department_id', 'location_id'], name: 'hrms_plan_line_org_dep_loc_uq' },
+  { table: 'hrms_planning_cells', cols: ['line_id', 'month'], name: 'hrms_plan_cell_line_month_uq' },
+  { table: 'hrms_planning_avg_ctc', cols: ['org_id', 'department_id'], name: 'hrms_plan_avgctc_org_dep_uq' },
+  { table: 'hrms_planning_settings', cols: ['org_id', 'key'], name: 'hrms_plan_setting_org_key_uq' },
+  { table: 'hrms_planning_scenarios', cols: ['org_id', 'key'], name: 'hrms_plan_scn_org_key_uq', where: (r) => r.key != null },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -143,6 +150,11 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_perf_threads: () => ({ cadence: 'fortnightly', next_on: null }),
   hrms_perf_notes: () => ({ is_private: false }),
   hrms_perf_actions: () => ({ due_date: null, status: 'open' }),
+  // Workforce planning (phase 15).
+  hrms_planning_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_planning_cells: () => ({ value: 0 }),
+  hrms_planning_settings: () => ({ value: '' }),
+  hrms_planning_scenarios: () => ({ key: null, built_in: false, hires_per_month: 0, attrition_pct: 0, note: '', sort: 0 }),
 };
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
