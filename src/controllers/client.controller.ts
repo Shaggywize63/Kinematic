@@ -590,6 +590,11 @@ export const createClient = asyncHandler(async (req: AuthRequest, res: Response)
     catch (e: any) { logger.warn(`[Clients] KINI limit write failed for ${client.id}: ${e?.message || e}`); warnings.push('The client was created, but its KINI limits could not be saved. Open the client and set them again.'); }
   }
 
+  // A new client starts with the KINI-led setup waiting for their admin. Best-effort: a client that was
+  // created must never be reported as failed because its onboarding row could not be opened, and on a
+  // project without the table this is simply a no-op.
+  await require('../services/onboarding/onboarding.service').openForClient(client.id)
+    .catch((e: Error) => logger.warn(`[onboarding] could not open onboarding for new client ${client.id}: ${e?.message ?? e}`));
   created(res, { ...client, modules: modules || [], max_active_users: parseUserCap(max_active_users), kini_user_monthly_limit: kiniUser ?? null, kini_org_monthly_limit: kiniOrg ?? null, ...(warnings.length ? { warnings } : {}) });
 });
 

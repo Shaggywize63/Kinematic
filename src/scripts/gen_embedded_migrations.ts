@@ -35,6 +35,7 @@ const FILES = [
   'migration_support_tickets_feedback.sql',
   'migration_support_tickets_attachments.sql',
   'migration_crm_form_lead_capture.sql',
+  'migration_client_onboarding.sql',
 ];
 
 const root = process.cwd();

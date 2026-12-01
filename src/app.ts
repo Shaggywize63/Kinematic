@@ -65,6 +65,7 @@ import distCaptureAdminRoutes    from './routes/distribution/capture-admin.route
 import kiniPublicRoutes          from './routes/kini-public.routes';
 import supportPublicRoutes       from './routes/support-public.routes';
 import supportRoutes             from './routes/support.routes';
+import onboardingRoutes          from './routes/onboarding.routes';
 import appVersionRoutes          from './routes/app-version.routes';
 import orgSettingsRoutes         from './routes/org-settings.routes';
 import cronRoutes                from './routes/cron.routes';
@@ -607,6 +608,7 @@ app.use(`${V1}/notifications`, requireAuth, notifRoutes);
 app.use(`${V1}/learning`,      requireAuth, learningRoutes);
 app.use(`${V1}/grievances`,    requireAuth, requireModule('grievances'), grievanceRoutes);
 app.use(`${V1}/support`,       supportRoutes); // Help & Support + the support inbox; every user, no module gate
+app.use(`${V1}/onboarding`,    onboardingRoutes); // KINI-led client setup; the module check is the step list itself
 app.use(`${V1}/analytics`,     requireAuth, enforceCityScope, analyticsRoutes);
 app.use(`${V1}/visits`,        requireAuth, enforceCityScope, visitlogRoutes);
 app.use(`${V1}/upload`,        requireAuth, uploadRoutes);
