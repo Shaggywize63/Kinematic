@@ -319,7 +319,16 @@ export const getClients = asyncHandler(async (req: AuthRequest, res: Response) =
     .from('clients')
     .select('*')
     .order('name');
-  if (!seesAllClients(user)) query = query.eq(ownerColumn(), user.org_id);
+  if (isUUID(user.client_id)) {
+    // Client-pinned caller (a customer's own admin login) — their own client and
+    // nothing else. Checked FIRST because a client's staff legitimately hold
+    // `admin` / `main_admin`, which satisfies this route's requireRole and used
+    // to fall through to the org filter below: every client their owner org
+    // holds came back, so one customer's admin could enumerate the others.
+    query = query.eq('id', user.client_id);
+  } else if (!seesAllClients(user)) {
+    query = query.eq(ownerColumn(), user.org_id);
+  }
   const { data, error } = await query;
 
   if (error) {

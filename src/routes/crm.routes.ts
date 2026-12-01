@@ -245,11 +245,39 @@ function requestProjectKey(req: Request): string {
  * excluded (CLAUDE.md golden rule — never change default-project behaviour),
  * so its 'own' ASOs keep their historical broader visibility.
  */
+/**
+ * Base roles that run a whole client's book and therefore keep the unscoped
+ * view when no designation is assigned: the platform's own staff plus a
+ * customer's admin tier. Anything NOT in here (an `executive`, and any future
+ * frontline role) is treated as own-only until a designation says otherwise.
+ */
+const WIDE_BASE_ROLES = new Set([
+  'super_admin', 'admin', 'main_admin', 'platform_admin', 'client',
+  'sub_admin', 'hr', 'city_manager', 'supervisor',
+]);
+
 export function crmOwnScope(
   req: Request,
-  me: { org_role_data_scope?: string | null } | undefined,
+  me: { org_role_data_scope?: string | null; org_role_name?: string | null; role?: string | null } | undefined,
 ): boolean {
-  return requestProjectKey(req) !== DEFAULT_PROJECT && (me?.org_role_data_scope === 'own');
+  // Tata `default` keeps its historical behaviour (CLAUDE.md golden rule).
+  if (requestProjectKey(req) === DEFAULT_PROJECT) return false;
+  if (me?.org_role_data_scope === 'own') return true;
+
+  // No designation assigned → `org_role_data_scope` is NOT null, it defaults to
+  // 'all' (resolveRoleContext in middleware/auth.ts), so the check above alone
+  // let a brand-new user read every lead in their client. That is how
+  // Aadinath's newly-added executives (no designation) saw the whole team's
+  // leads while their colleagues on an 'own' designation were correctly
+  // scoped. Default to own-only for frontline roles instead: visibility has to
+  // be GRANTED by assigning a designation, never inherited by having none.
+  //
+  // `org_role_name` is the signal, not `org_role_id`: it is set whenever any
+  // role resolves, including an additional-only assignment in `user_roles`
+  // where `users.org_role_id` is null — keying off the id would wrongly
+  // restrict those users.
+  if (!me?.org_role_name) return !WIDE_BASE_ROLES.has(String(me?.role ?? '').toLowerCase());
+  return false;
 }
 
 export function leadsOwnOnly(

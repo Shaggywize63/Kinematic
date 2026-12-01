@@ -55,7 +55,25 @@ describe('crmOwnScope — shared own-scope predicate (leads + deals + contacts +
   it('is false for team / all scope', () => {
     expect(crmOwnScope(req('kinematic'), me('team'))).toBe(false);
     expect(crmOwnScope(req('kinematic'), me('all'))).toBe(false);
-    expect(crmOwnScope(req('kinematic'), undefined)).toBe(false);
+  });
+
+  /**
+   * A user with NO designation does not arrive here with a null data_scope —
+   * resolveRoleContext defaults it to 'all'. Keying only off 'own' therefore
+   * let a brand-new frontline login read the client's whole book (Aadinath's
+   * newly-added executives). Scope has to be GRANTED by a designation, so the
+   * default for a frontline role is now own-only; the admin tier, which runs
+   * the client, is unchanged.
+   */
+  it('is true for a frontline role with no designation (scope is granted, not inherited)', () => {
+    expect(crmOwnScope(req('kinematic'), { role: 'executive', org_role_data_scope: 'all' })).toBe(true);
+    expect(crmOwnScope(req('kinematic'), undefined)).toBe(true);
+  });
+
+  it('is false for the admin tier with no designation', () => {
+    for (const role of ['admin', 'super_admin', 'main_admin', 'client', 'sub_admin', 'hr', 'city_manager', 'supervisor']) {
+      expect(crmOwnScope(req('kinematic'), { role, org_role_data_scope: 'all' })).toBe(false);
+    }
   });
 });
 
@@ -82,8 +100,9 @@ describe('leadsOwnOnly — leads visibility decision', () => {
     expect(leadsOwnOnly(req('kinematic'), me('team', 'Consumer Champion Manager'))).toBe(false);
   });
 
-  it('a missing user / designation is not own-only', () => {
-    expect(leadsOwnOnly(req('kinematic'), undefined)).toBe(false);
+  it('a missing user / designation is own-only — never a free pass to every lead', () => {
+    expect(leadsOwnOnly(req('kinematic'), undefined)).toBe(true);
+    expect(leadsOwnOnly(req('kinematic'), { role: 'executive', org_role_data_scope: 'all' })).toBe(true);
   });
 });
 
@@ -96,8 +115,15 @@ describe('crmVisibleOwnerIds — deals / contacts / accounts owner set (hierarch
   });
 
   it('returns null (no owner filter) for an all-scope caller', async () => {
-    const ids = await crmVisibleOwnerIds(req('kinematic', { id: SELF, org_role_data_scope: 'all' }) as never);
+    // A real all-scope caller holds a designation that grants it — that named
+    // designation is what distinguishes them from a user who simply has none.
+    const ids = await crmVisibleOwnerIds(req('kinematic', { id: SELF, org_role_name: 'CRM Admin', org_role_data_scope: 'all' }) as never);
     expect(ids).toBeNull();
+  });
+
+  it('restricts a frontline caller with no designation to themselves', async () => {
+    const ids = await crmVisibleOwnerIds(req('kinematic', { id: SELF, role: 'executive', org_role_data_scope: 'all' }) as never);
+    expect(ids).toEqual([SELF]);
   });
 
   it('leaves the Tata default project unrestricted for an own-scope caller', async () => {
