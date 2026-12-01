@@ -42,6 +42,11 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_ts_sheets', cols: ['org_id', 'employee_id', 'week_start'], name: 'hrms_ts_sheets_org_emp_week_uq' },
   { table: 'hrms_ts_config', cols: ['org_id'], name: 'hrms_ts_config_org_uq' },
   { table: 'hrms_learn_courses', cols: ['org_id', 'code'], name: 'hrms_learn_courses_org_code_uq' },
+  // Recruitment (phase 13). The real email index is on lower(btrim(email)); this registry compares raw values, so it
+  // catches only an exact repeat — the case-insensitive rule is enforced in the service, which is where the caller's
+  // sentence comes from. One offer per candidate is exact either way.
+  { table: 'hrms_recruitment_candidates', cols: ['org_id', 'opening_id', 'email'], name: 'hrms_rec_cand_open_email_uq' },
+  { table: 'hrms_recruitment_offers', cols: ['org_id', 'candidate_id'], name: 'hrms_rec_offer_cand_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -102,7 +107,27 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_learn_certificates: () => ({ expires_on: null }),
   hrms_learn_reminders: () => ({ reminded_by: '' }),
   hrms_learn_log: () => ({ at: new Date().toISOString(), by_name: '', detail: null }),
+  // Recruitment (phase 13). `at` comes from a strictly-increasing clock so that ordering by `at DESC` is reverse
+  // insertion order even when several log lines land in the same millisecond; the real column defaults to now(),
+  // which is microsecond-distinct.
+  hrms_recruitment_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_recruitment_openings: () => ({
+    department_id: null, location_id: null, designation_id: null, hiring_manager_id: null, headcount: 1, filled: 0,
+    band_min: 0, band_max: 0, status: 'draft', opened_on: null, closed_on: null, hold_reason: '',
+  }),
+  hrms_recruitment_candidates: () => ({
+    mobile: '', experience_years: 0, expected_ctc: 0, notice_days: 0, stage: 'applied', notes: '',
+    reject_reason: null, converted_employee_id: null,
+  }),
+  hrms_recruitment_approvals: () => ({ by_name: '', note: '' }),
+  hrms_recruitment_stage_moves: () => ({ from_stage: null, by_name: '', reason: null, note: '' }),
+  hrms_recruitment_scorecards: () => ({ interviewer_id: null, ratings: [], summary: '' }),
+  hrms_recruitment_offers: () => ({ structure_id: null, status: 'draft', extended_on: null, decided_on: null }),
 };
+
+// A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
+let logClock = Date.now();
+const logTick = () => new Date(logClock++).toISOString();
 
 /** jsonb stores an object's keys sorted by length, then bytewise; arrays keep their order. */
 export function jsonb(v: any): any {
