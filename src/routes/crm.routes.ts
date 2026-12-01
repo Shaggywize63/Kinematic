@@ -121,6 +121,7 @@ import { AIService } from '../services/ai.service';
 import * as globalSearch from '../services/crm/globalSearch.service';
 import * as leadFormBuilder from '../services/crm/ai/leadFormBuilder.service';
 import { stampAccountNames, stampAccountName, stampOwnerNames, stampOwnerName, stampSourceNames, stampSourceName, stampCreatedByNames, relabelImportedUploader, stampLinkedEntityNames, stampDealerNames, stampDirectoryNames, listCustomFieldColumns, stampCustomFieldValues, resolveLookupLabels } from '../services/crm/owners.helper';
+import { friendlyContactDuplicate } from '../lib/contactErrors';
 
 // Enrich crm_activities rows with the owner, linked-entity (lead / contact /
 // deal / account) and People-Directory ("dealer_name") display names + phones
@@ -2392,7 +2393,10 @@ contacts.post('/', idempotency, wrap(async (req, res) => {
       payload.custom_fields as Record<string, unknown>,
     );
   }
-  const contact = await crud.create('crm_contacts', orgId(req), payload, userId(req));
+  let contact: Awaited<ReturnType<typeof crud.create>>;
+  try {
+    contact = await crud.create('crm_contacts', orgId(req), payload, userId(req));
+  } catch (e) { throw friendlyContactDuplicate(e); }
   // DPDP §6 — record consent captured at collection against the new contact.
   if (consentInput && contact?.id) {
     try {
@@ -2430,7 +2434,11 @@ contacts.patch('/:id', wrap(async (req, res) => {
       payload.custom_fields as Record<string, unknown>,
     );
   }
-  res.json(await stampAccountName(await stampOwnerName(await crud.update('crm_contacts', orgId(req), req.params.id, payload, userId(req), clientScope(req).id))));
+  let updated: Awaited<ReturnType<typeof crud.update>>;
+  try {
+    updated = await crud.update('crm_contacts', orgId(req), req.params.id, payload, userId(req), clientScope(req).id);
+  } catch (e) { throw friendlyContactDuplicate(e); }
+  res.json(await stampAccountName(await stampOwnerName(updated)));
 }));
 contacts.delete('/:id', wrap(async (req, res) => { await crud.softDelete('crm_contacts', orgId(req), req.params.id, clientScope(req).id); res.status(204).end(); }));
 contacts.get('/:id/activities', wrap(async (req, res) => {
