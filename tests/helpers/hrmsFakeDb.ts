@@ -67,6 +67,8 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_contract_invoices', cols: ['org_id', 'contractor_id', 'month'], name: 'hrms_ci_contractor_month_uq' },
   { table: 'hrms_contract_proofs', cols: ['org_id', 'contractor_id', 'month', 'kind'], name: 'hrms_cp_con_month_kind_uq' },
   { table: 'hrms_contract_decisions', cols: ['org_id', 'contractor_id', 'month'], name: 'hrms_cd_contractor_month_uq' },
+  // Wage access (phase 17). One policy per org; requests have no unique of their own (the monthly limit is a count).
+  { table: 'hrms_wage_policy', cols: ['org_id'], name: 'hrms_wp_org_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -173,6 +175,15 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_contract_invoices: () => ({ amount: 0, headcount: 0, reference: '' }),
   hrms_contract_proofs: () => ({ status: 'missing', file_name: null, uploaded_on: null, verified_by: null, verified_on: null, reject_reason: null }),
   hrms_contract_decisions: () => ({ reason: '', contractor_reply: null, by_name: '' }),
+  // Wage access (phase 17).
+  hrms_wage_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_wage_policy: () => ({
+    max_share_pct: 50, monthly_request_limit: 2, fee: 0, min_tenure_months: 3,
+    eligible_types: ['permanent', 'fixed_term'], min_amount: 500,
+  }),
+  hrms_wage_requests: () => ({
+    fee: 0, status: 'pending', note: null, decided_by: null, decided_on: null, reason: null, loan_id: null, recover_in: null,
+  }),
 };
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
