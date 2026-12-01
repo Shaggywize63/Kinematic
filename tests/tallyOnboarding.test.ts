@@ -68,6 +68,49 @@ describe('agent endpoints require the agent key', () => {
   });
 });
 
+describe('agentMasters: pulling again is harmless', () => {
+  const auth = () => supa().setDefault('distribution_integrations', { data: { id: INT, org_id: ORG, provider: 'tally', agent_secret: 'k', config: {} }, error: null });
+  const item = (i: number) => ({ tally_guid: `4c118d80-80f2-11d9-8d61-00c1260db738-${String(i).padStart(8, '0')}`, name: `Item ${i}`, unit: 'KG' });
+
+  it('looks existing GUIDs up in small chunks, updates known rows and never re-inserts them', async () => {
+    supa().reset(); auth();
+    const items = Array.from({ length: 120 }, (_, i) => item(i));
+    // Every GUID is already stored (a second pull): each chunked lookup returns its own GUIDs.
+    supa().setDefault('distribution_tally_masters', (c: any) => {
+      const inOp = c.ops.find((o: any) => o.method === 'in' && o.args[0] === 'tally_guid');
+      return inOp ? { data: (inOp.args[1] as string[]).map(g => ({ tally_guid: g })), error: null } : { data: null, error: null };
+    });
+    const r = await call(agentMasters, { params: { id: INT }, query: { key: 'k' }, body: { kind: 'stock_item', items } });
+    expect(r.status).toBe(200);
+    const lookups = supa().chainsFor('distribution_tally_masters')
+      .map((c: any) => c.ops.find((o: any) => o.method === 'in' && o.args[0] === 'tally_guid')).filter(Boolean);
+    expect(lookups.length).toBe(3);                                   // 120 GUIDs in chunks of 40
+    for (const l of lookups) expect((l.args[1] as string[]).length).toBeLessThanOrEqual(40);
+    const writes = supa().chainsFor('distribution_tally_masters').flatMap((c: any) => c.ops.filter((o: any) => ['insert', 'upsert'].includes(o.method)));
+    expect(writes).toEqual([]);
+  });
+
+  it('stores new rows with an idempotent upsert, once per GUID even if the batch repeats one', async () => {
+    supa().reset(); auth();
+    supa().setDefault('distribution_tally_masters', { data: [], error: null });
+    supa().setDefault('skus', { data: [], error: null });
+    const r = await call(agentMasters, { params: { id: INT }, query: { key: 'k' }, body: { kind: 'stock_item', items: [item(1), item(1), item(2)] } });
+    expect(r.status).toBe(200);
+    const up = supa().chainsFor('distribution_tally_masters').flatMap((c: any) => c.ops.filter((o: any) => o.method === 'upsert'))[0];
+    expect((up.args[0] as any[]).map(x => x.tally_guid)).toHaveLength(2);
+    expect(up.args[1]).toEqual({ onConflict: 'integration_id,kind,tally_guid', ignoreDuplicates: true });
+  });
+
+  it('a failed lookup is reported, never treated as "all new"', async () => {
+    supa().reset(); auth();
+    supa().setDefault('distribution_tally_masters', { data: null, error: { message: 'URI too long' } });
+    const r = await call(agentMasters, { params: { id: INT }, query: { key: 'k' }, body: { kind: 'party', items: [item(1)] } });
+    expect(r.status).toBe(500);
+    const writes = supa().chainsFor('distribution_tally_masters').flatMap((c: any) => c.ops.filter((o: any) => ['insert', 'upsert'].includes(o.method)));
+    expect(writes).toEqual([]);
+  });
+});
+
 describe('health checklist', () => {
   const cfg = { company_name: 'Gomant Traders' };
   const now = Date.parse('2026-10-16T10:00:00Z');
