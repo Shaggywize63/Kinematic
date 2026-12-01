@@ -52,6 +52,7 @@ import activityMappingRoutes from './routes/activity-mapping.routes';
 import clientRoutes          from './routes/client.routes';
 import environmentsRoutes    from './routes/environments.routes';
 import miscRoutes            from './routes/misc.routes';
+import announcementRoutes    from './routes/announcements.routes';
 import planogramRoutes       from './routes/planogram.routes';
 import integrationsRoutes        from './routes/integrations.routes';
 import messagingRoutes           from './routes/messaging.routes';
@@ -619,6 +620,9 @@ app.use(`${V1}/activity-mappings`, requireAuth, activityMappingRoutes);
 app.use(`${V1}/clients`,           requireAuth, clientRoutes);
 app.use(`${V1}/environments`,      requireAuth, environmentsRoutes);
 app.use(`${V1}/misc`,              requireAuth, miscRoutes);
+// Platform announcements (a message from Kinematic to our clients' admins). The router's own guard
+// narrows this to the named cross-org operators — requireAuth alone is nowhere near enough here.
+app.use(`${V1}/announcements`,      requireAuth, announcementRoutes);
 app.use(`${V1}/planograms`,        planogramRoutes);
 
 // Route plan (singular and plural alias)
