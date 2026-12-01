@@ -7033,6 +7033,14 @@ analytics.get('/score-band-conversion', wrap(async (req, res) => res.json(
 analytics.get('/territory-conversion', wrap(async (req, res) => res.json(
   await cachedAnalytics(cacheKey(req, 'territory-conversion'), ANALYTICS_TTL,
     () => analyticsExt.territoryConversion(orgId(req), clientId(req), dateRange(req), (req as AuthRequest).analyticsScope)))));
+// Hot / Warm / Cold lead temperature (by AI score grade) with conversion.
+analytics.get('/lead-temperature', wrap(async (req, res) => res.json(
+  await cachedAnalytics(cacheKey(req, 'lead-temperature'), ANALYTICS_TTL,
+    () => analyticsExt.leadTemperature(orgId(req), clientId(req), dateRange(req), (req as AuthRequest).analyticsScope)))));
+// Customer-wise field-visit history (marketing visits grouped by customer).
+analytics.get('/customer-visits', wrap(async (req, res) => res.json(
+  await cachedAnalytics(cacheKey(req, 'customer-visits'), ANALYTICS_TTL,
+    () => analyticsExt.customerVisits(orgId(req), clientId(req), dateRange(req), (req as AuthRequest).analyticsScope)))));
 analytics.get('/touchpoints-to-response', wrap(async (req, res) => res.json(
   await cachedAnalytics(cacheKey(req, 'touchpoints-to-response'), ANALYTICS_TTL,
     () => analyticsExt.touchpointsToResponse(orgId(req), clientId(req), dateRange(req), (req as AuthRequest).analyticsScope)))));
