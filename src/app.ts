@@ -48,6 +48,7 @@ import zonesRoutes        from './routes/zones.routes';
 import rolesRoutes        from './routes/roles.routes';
 import routePlanRoutes    from './routes/route-plan.routes';
 import candidatesRouter   from './routes/candidates.routes';
+import incentiveRoutes    from './routes/incentive.routes';
 import activityMappingRoutes from './routes/activity-mapping.routes';
 import clientRoutes          from './routes/client.routes';
 import environmentsRoutes    from './routes/environments.routes';
@@ -614,6 +615,7 @@ app.use(`${V1}/users`,         requireAuth, requireModule('users'), usersRoutes)
 app.use(`${V1}/zones`,         requireAuth, enforceCityScope, zonesRoutes);
 app.use('/api/v1/candidates',  requireAuth, candidatesRouter);
 app.use(`${V1}/roles`,         requireAuth, rolesRoutes);
+app.use(`${V1}/incentives`,    requireAuth, incentiveRoutes);
 app.use('/api/v1/ai',          requireAuth, aiRouter);
 app.use(`${V1}/activity-mappings`, requireAuth, activityMappingRoutes);
 app.use(`${V1}/clients`,           requireAuth, clientRoutes);
