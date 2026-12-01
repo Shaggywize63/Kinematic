@@ -65,8 +65,9 @@ export interface PriceCartResult {
   lines: PricedLine[];
   applied_schemes: Array<{ scheme_id: string; scheme_version: number; inputs: any; outputs: any }>;
   totals: ReturnType<typeof summariseTotals>;
-  price_list_id: string;
-  price_list_version: number;
+  // null for a custom-only order (no catalogue lines, so no price list resolved).
+  price_list_id: string | null;
+  price_list_version: number | null;
   intra_state: boolean;
   engine_version: string;
 }
@@ -78,7 +79,23 @@ export class PricerError extends Error {
 }
 
 export async function priceCart(cart: CartLineInput[], ctx: PriceCartContext): Promise<PriceCartResult> {
-  if (!cart.length) throw new PricerError('EMPTY_CART', 'Cart is empty');
+  const intra = isIntraState(ctx.distributor_state_code, ctx.place_of_supply || ctx.outlet_state_code);
+
+  // A cart with no catalogue lines (a custom-only order whose only lines are
+  // ad-hoc custom items) has nothing to price against the price list. Return zero
+  // totals instead of throwing EMPTY_CART, so the order can still be booked; the
+  // caller adds the custom lines + their totals on top.
+  if (!cart.length) {
+    return {
+      lines: [],
+      applied_schemes: [],
+      totals: summariseTotals([], { roundOff: true }),
+      price_list_id: null,
+      price_list_version: null,
+      intra_state: intra,
+      engine_version: ENGINE_VERSION,
+    };
+  }
 
   // 1. Resolve active price list.
   const region = ctx.region || 'ALL';
@@ -102,8 +119,6 @@ export async function priceCart(cart: CartLineInput[], ctx: PriceCartContext): P
   const priceMap = new Map((priceItems || []).map((p: any) => [p.sku_id, p]));
   const extMap = new Map((prodExt || []).map((p: any) => [p.sku_id, p]));
   const skuMap = new Map((skuRows || []).map((s: any) => [s.id, s]));
-
-  const intra = isIntraState(ctx.distributor_state_code, ctx.place_of_supply || ctx.outlet_state_code);
 
   // 3. Compute per-line.
   const lines: PricedLine[] = cart.map((c, idx) => {

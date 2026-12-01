@@ -670,8 +670,12 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     priced.totals.grand_total = r2(priced.totals.grand_total + addTotal);
   }
 
-  // Anti-tamper: client total must match server within ₹0.01.
-  if (typeof parsed.data.client_total === 'number') {
+  // Anti-tamper: client total must match server within ₹0.01. This guards
+  // catalogue prices (which the client must not alter). Custom lines carry
+  // user-entered prices the server recomputes authoritatively from the same
+  // values, so skip the check when any custom line is present — client/server
+  // per-line rounding can differ by a paisa and must not reject a legit order.
+  if (typeof parsed.data.client_total === 'number' && customItemRows.length === 0) {
     if (Math.abs(parsed.data.client_total - priced.totals.grand_total) > 0.01) {
       return conflict(res, `PRICE_MISMATCH: server=${priced.totals.grand_total} client=${parsed.data.client_total}`);
     }
