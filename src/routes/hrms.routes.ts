@@ -26,6 +26,7 @@
  *      learning/...                   phase 10: Learning (courses, assignments, quizzes, certificates) (hrmsLearning.routes.ts)
  *      engagement/...                 phase 11: Engagement (pulses, anonymous responses, recognition, exit interviews) (hrmsEngagement.routes.ts)
  *      talent/...                     phase 12: Talent (skills, succession bench, 9-box) (hrmsTalent.routes.ts)
+ *      recruitment/...                phase 13: Recruitment (openings, candidates, scorecards, offers) (hrmsRecruitment.routes.ts)
  *
  * PAN and bank details are encrypted at rest (lib/hrmsCrypto) and masked in every response; they are write-only.
  * If the HRMS tables are not there yet (migration_hrms_core.sql not applied) every call answers 503 HRMS_NOT_READY.
@@ -60,6 +61,7 @@ import timesheetsRoutes from './hrmsTimesheets.routes';
 import learningRoutes from './hrmsLearning.routes';
 import engagementRoutes from './hrmsEngagement.routes';
 import talentRoutes from './hrmsTalent.routes';
+import recruitmentRoutes from './hrmsRecruitment.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -127,6 +129,9 @@ router.use('/engagement', engagementRoutes);
 
 // ── talent: skills, succession bench, 9-box (phase 12) ────────────────────────
 router.use('/talent', talentRoutes);
+
+// ── recruitment: openings, candidates, scorecards, offers (phase 13) ──────────
+router.use('/recruitment', recruitmentRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
