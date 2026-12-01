@@ -45,6 +45,11 @@ export interface TallyIntegrationConfig {
   sync_orders?: boolean;                  // push approved orders as Sales Orders
   auto_create_ledgers?: boolean;          // push new distributors as Sundry Debtor ledgers
   auto_create_stock_items?: boolean;      // push new products as stock items
+  /** Tally voucher type names, for companies with their own (e.g. "Sales-Seeds"). Defaults: Sales / Sales Order / Receipt / Credit Note. */
+  sales_voucher_type?: string;
+  sales_order_voucher_type?: string;
+  receipt_voucher_type?: string;
+  credit_note_voucher_type?: string;
   /** Which orders become Sales Orders: 'approved' (default) or every order once 'placed'. */
   order_sync_trigger?: 'approved' | 'placed';
   /** Stock items go under a stock group named after the product category (default on). */
@@ -101,6 +106,18 @@ export async function partyLedger(integration_id: string, distributor_id: string
     ?? `Unknown Party (${distributor_id.slice(0, 8)})`;
 }
 
+const nonBlank = (v: string | undefined, d: string) => (typeof v === 'string' && v.trim() ? v.trim() : d);
+
+/**
+ * A GST / cess ledger left blank means "not used" (a company selling only exempt goods, e.g. seeds,
+ * has none). Posting tax to a blank ledger is refused with a clear message instead of a Tally error.
+ */
+function taxLedger(name: string, value: number, label: string): string {
+  if (!value) return '';
+  if (!name.trim()) throw new Error(`${label} carries tax but no Tally ledger is set for it. Set it under Tally ledgers & voucher types.`);
+  return name;
+}
+
 /** Default ledger-name resolver with per-integration config override. */
 export function defaults(cfg: TallyIntegrationConfig) {
   return {
@@ -113,6 +130,10 @@ export function defaults(cfg: TallyIntegrationConfig) {
     cess:         cfg.cess_ledger_name         ?? 'Cess',
     credit_note:  cfg.credit_note_ledger_name  ?? 'Sales Returns',
     round_off:    cfg.round_off_ledger_name    ?? 'Round Off',
+    vt_sales:       nonBlank(cfg.sales_voucher_type, 'Sales'),
+    vt_sales_order: nonBlank(cfg.sales_order_voucher_type, 'Sales Order'),
+    vt_receipt:     nonBlank(cfg.receipt_voucher_type, 'Receipt'),
+    vt_credit_note: nonBlank(cfg.credit_note_voucher_type, 'Credit Note'),
   };
 }
 
@@ -206,7 +227,7 @@ export async function renderInvoice(integration: IntegrationRow, invoice_id: str
 
   if (action === 'cancel') {
     const no = (await tallyVoucherNo('invoices', invoice_id)) || (inv.invoice_no as string);
-    return envelope(company, cancelVoucherXml('Sales', no, inv.issued_at as string, `Invoice ${inv.invoice_no} cancelled in Kinematic`));
+    return envelope(company, cancelVoucherXml(cfg.vt_sales, no, inv.issued_at as string, `Invoice ${inv.invoice_no} cancelled in Kinematic`));
   }
   checkTotals(`Invoice ${inv.invoice_no}`, inv);
 
@@ -247,8 +268,9 @@ export async function renderInvoice(integration: IntegrationRow, invoice_id: str
   }
 
   // Taxes
-  const tax = (name: string, value: number) => {
+  const tax = (ledgerName: string, value: number) => {
     if (!value || value === 0) return;
+    const name = taxLedger(ledgerName, value, `Invoice ${inv.invoice_no}`);
     entries.push(`          <ALLLEDGERENTRIES.LIST>
             <LEDGERNAME>${xmlEscape(name)}</LEDGERNAME>
             <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
@@ -269,10 +291,10 @@ export async function renderInvoice(integration: IntegrationRow, invoice_id: str
           </ALLLEDGERENTRIES.LIST>`);
   }
 
-  const voucher = `          <VOUCHER REMOTEID="${xmlEscape(remoteId)}" VCHTYPE="Sales" ACTION="Create">
+  const voucher = `          <VOUCHER REMOTEID="${xmlEscape(remoteId)}" VCHTYPE="${xmlEscape(cfg.vt_sales)}" ACTION="Create">
             <DATE>${date}</DATE>
             <NARRATION>Invoice ${xmlEscape(inv.invoice_no)}${inv.irn ? ` · IRN ${xmlEscape(inv.irn)}` : ''}${inv.eway_bill_no ? ` · E-way ${xmlEscape(inv.eway_bill_no)}` : ''}${inv.is_reverse_charge ? ' · Reverse charge' : ''}</NARRATION>
-            <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+            <VOUCHERTYPENAME>${xmlEscape(cfg.vt_sales)}</VOUCHERTYPENAME>
             <VOUCHERNUMBER>${xmlEscape(inv.invoice_no)}</VOUCHERNUMBER>
             <PARTYLEDGERNAME>${xmlEscape(party)}</PARTYLEDGERNAME>
             <REFERENCE>${xmlEscape(inv.invoice_no)}</REFERENCE>${inventory ? `
@@ -343,7 +365,7 @@ export async function renderPayment(integration: IntegrationRow, payment_id: str
   if (action === 'cancel') {
     const no = (await tallyVoucherNo('payments', payment_id)) || (p.payment_no as string);
     const why = p.status === 'bounced' ? 'bounced' : 'cancelled';
-    return envelope(company, cancelVoucherXml('Receipt', no, p.received_at as string, `Payment ${p.payment_no} ${why} in Kinematic`));
+    return envelope(company, cancelVoucherXml(cfg.vt_receipt, no, p.received_at as string, `Payment ${p.payment_no} ${why} in Kinematic`));
   }
 
   const party = await partyLedger(integration.id, p.distributor_id as string);
@@ -373,10 +395,10 @@ export async function renderPayment(integration: IntegrationRow, payment_id: str
   }
   const billAllocations = buildPaymentBillAllocations(apps, Number(p.amount), invoiceNoById);
 
-  const voucher = `          <VOUCHER REMOTEID="${xmlEscape(remoteId)}" VCHTYPE="Receipt" ACTION="Create">
+  const voucher = `          <VOUCHER REMOTEID="${xmlEscape(remoteId)}" VCHTYPE="${xmlEscape(cfg.vt_receipt)}" ACTION="Create">
             <DATE>${date}</DATE>
             <NARRATION>Payment ${xmlEscape(p.payment_no)} · ${xmlEscape(paymentModeLabel(p.mode as string))}${p.reference ? ` · ${p.mode === 'cheque' ? 'Cheque no' : 'UTR/Ref'} ${xmlEscape(p.reference)}` : ''}</NARRATION>
-            <VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>
+            <VOUCHERTYPENAME>${xmlEscape(cfg.vt_receipt)}</VOUCHERTYPENAME>
             <VOUCHERNUMBER>${xmlEscape(p.payment_no)}</VOUCHERNUMBER>
             <REFERENCE>${xmlEscape(p.reference ?? p.payment_no)}</REFERENCE>
             <ALLLEDGERENTRIES.LIST>
@@ -407,7 +429,7 @@ export async function renderReturn(integration: IntegrationRow, return_id: strin
 
   if (action === 'cancel') {
     const no = (await tallyVoucherNo('returns', return_id)) || (r.return_no as string);
-    return envelope(company, cancelVoucherXml('Credit Note', no, r.created_at as string, `Return ${r.return_no} cancelled in Kinematic`));
+    return envelope(company, cancelVoucherXml(cfg.vt_credit_note, no, r.created_at as string, `Return ${r.return_no} cancelled in Kinematic`));
   }
   if (!(Number(r.total_value) > 0)) throw new Error(`Return ${r.return_no} not sent: its value is zero.`);
 
@@ -437,8 +459,9 @@ export async function renderReturn(integration: IntegrationRow, return_id: strin
             </ALLLEDGERENTRIES.LIST>`);
   }
   // GST debits (reverse the original output tax)
-  const taxDebit = (name: string, value: number) => {
+  const taxDebit = (ledgerName: string, value: number) => {
     if (!value || value === 0) return;
+    const name = taxLedger(ledgerName, value, `Return ${r.return_no}`);
     entries.push(`            <ALLLEDGERENTRIES.LIST>
               <LEDGERNAME>${xmlEscape(name)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
@@ -470,10 +493,10 @@ export async function renderReturn(integration: IntegrationRow, return_id: strin
 ${billAllocations}
             </ALLLEDGERENTRIES.LIST>`);
 
-  const voucher = `          <VOUCHER REMOTEID="${xmlEscape(remoteId)}" VCHTYPE="Credit Note" ACTION="Create">
+  const voucher = `          <VOUCHER REMOTEID="${xmlEscape(remoteId)}" VCHTYPE="${xmlEscape(cfg.vt_credit_note)}" ACTION="Create">
             <DATE>${date}</DATE>
             <NARRATION>Return ${xmlEscape(r.return_no)}${r.reason_code ? ` · ${xmlEscape(r.reason_code)}` : ''}${originalInvoiceNo ? ` · against ${xmlEscape(originalInvoiceNo)}` : ''}</NARRATION>
-            <VOUCHERTYPENAME>Credit Note</VOUCHERTYPENAME>
+            <VOUCHERTYPENAME>${xmlEscape(cfg.vt_credit_note)}</VOUCHERTYPENAME>
             <VOUCHERNUMBER>${xmlEscape(r.return_no)}</VOUCHERNUMBER>
             <PARTYLEDGERNAME>${xmlEscape(party)}</PARTYLEDGERNAME>
             <REFERENCE>${xmlEscape(originalInvoiceNo || r.return_no)}</REFERENCE>
@@ -504,7 +527,7 @@ export async function renderOrder(integration: IntegrationRow, order_id: string,
   const voucherNo = tallyNo || (o.order_no as string);
 
   if (action === 'cancel') {
-    return envelope(company, cancelVoucherXml('Sales Order', voucherNo, o.placed_at as string, `Order ${o.order_no} cancelled in Kinematic`));
+    return envelope(company, cancelVoucherXml(cfg.vt_sales_order, voucherNo, o.placed_at as string, `Order ${o.order_no} cancelled in Kinematic`));
   }
   checkTotals(`Order ${o.order_no}`, o);
 
@@ -531,14 +554,14 @@ export async function renderOrder(integration: IntegrationRow, order_id: string,
   const party = await partyLedger(integration.id, o.distributor_id as string);
   const ledger = (name: string, value: number) => (!value ? '' : `
             <ALLLEDGERENTRIES.LIST>
-              <LEDGERNAME>${xmlEscape(name)}</LEDGERNAME>
+              <LEDGERNAME>${xmlEscape(name === cfg.round_off ? name : taxLedger(name, value, `Order ${o.order_no}`))}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
               <AMOUNT>${amt(value)}</AMOUNT>
             </ALLLEDGERENTRIES.LIST>`);
-  const voucher = `          ${voucherOpen(action, 'Sales Order', `KIN-ORD-${o.id}`, voucherNo, o.placed_at as string)}
+  const voucher = `          ${voucherOpen(action, cfg.vt_sales_order, `KIN-ORD-${o.id}`, voucherNo, o.placed_at as string)}
             <DATE>${date}</DATE>
             <NARRATION>Order ${xmlEscape(o.order_no)}${o.notes ? ` · ${xmlEscape(o.notes)}` : ''}</NARRATION>
-            <VOUCHERTYPENAME>Sales Order</VOUCHERTYPENAME>
+            <VOUCHERTYPENAME>${xmlEscape(cfg.vt_sales_order)}</VOUCHERTYPENAME>
             <VOUCHERNUMBER>${xmlEscape(voucherNo)}</VOUCHERNUMBER>
             <PARTYLEDGERNAME>${xmlEscape(party)}</PARTYLEDGERNAME>
             <REFERENCE>${xmlEscape(o.order_no)}</REFERENCE>

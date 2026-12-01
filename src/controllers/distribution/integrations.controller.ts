@@ -360,8 +360,14 @@ export const pushAllMasters = asyncHandler<AuthRequest>(async (req, res) => {
   const { org_id } = req.user!;
   const integration_id = String(req.params.id);
   const { data: integ } = await scopeIntegrations(supabaseAdmin.from('distribution_integrations')
-    .select('id, client_id, config').eq('id', integration_id).eq('org_id', org_id), req.user).maybeSingle();
+    .select('id, client_id, config, last_master_sync_at').eq('id', integration_id).eq('org_id', org_id), req.user).maybeSingle();
   if (!integ) return notFound(res, 'Integration not found');
+  // An established Tally company already has its dealers and products (Solar Seeds: 1,290 parties).
+  // Sending ours before they are matched would create a second ledger for every dealer whose name
+  // differs, so a completed "Pull from Tally" is required first; matched records are then skipped.
+  if (!(integ as { last_master_sync_at?: string | null }).last_master_sync_at) {
+    return badRequest(res, 'Pull from Tally first. It matches the dealers and products Tally already has, so sending ours never creates duplicates.');
+  }
   const cfg = ((integ as { config?: Record<string, unknown> }).config ?? {}) as Record<string, unknown>;
   const pinned = typeof cfg.client_id === 'string' && UUID_RX.test(cfg.client_id) ? cfg.client_id
     : ((integ as { client_id?: string | null }).client_id ?? null);

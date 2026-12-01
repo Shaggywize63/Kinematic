@@ -239,7 +239,7 @@ describe('admin: send all masters and the sync log', () => {
   const user = { id: 'u1', org_id: INT.org_id, role: 'admin' };
   it('queues every dealer and product not yet in Tally, retries failed ones, skips linked / synced', async () => {
     const s = supa();
-    s.setDefault('distribution_integrations', { data: { id: INT.id, client_id: null, config: {} }, error: null });
+    s.setDefault('distribution_integrations', { data: { id: INT.id, client_id: null, config: {}, last_master_sync_at: '2026-12-01T06:00:00Z' }, error: null });
     s.setDefault('distributors', { data: [{ id: 'd1' }, { id: 'd2' }, { id: 'd3' }, { id: 'd4' }], error: null });
     s.setDefault('skus', { data: [{ id: 'k1' }], error: null });
     s.setDefault('distribution_tally_masters', (c: any) => ({ data: c.eqs.kind === 'party' ? [{ matched_ref_id: 'd4' }] : [], error: null }));
@@ -252,6 +252,13 @@ describe('admin: send all masters and the sync log', () => {
     expect(res.body.data).toEqual({ dealers: { queued: 1, retried: 1, already: 2 }, products: { queued: 1, retried: 0, already: 0 } });
     const rows = insertsOn('distribution_integration_events');
     expect(rows.map((r: any) => [r.kind, r.ref_id])).toEqual([['master_ledger', 'd3'], ['master_stock_item', 'k1']]);
+  });
+  it('refuses to send masters before a Pull from Tally has matched what Tally already has', async () => {
+    supa().setDefault('distribution_integrations', { data: { id: INT.id, client_id: null, config: {}, last_master_sync_at: null }, error: null });
+    const res = await run(pushAllMasters, { user, params: { id: INT.id }, body: {} });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.stringify(res.body)).toMatch(/Pull from Tally first/);
+    expect(insertsOn('distribution_integration_events')).toEqual([]);
   });
   it('sync log joins the Kinematic number, the Tally voucher number and the result', async () => {
     const s = supa();
@@ -282,5 +289,25 @@ describe('Tally company name', () => {
     expect(resolveCompanyName('SOLAR', ['SOLAR SEEDS - (2024 To 2027)', 'SOLAR AGRO'])).toBeNull();
     expect(resolveCompanyName('', ['A'])).toBeNull();
     expect(resolveCompanyName('X', [])).toBeNull();
+  });
+});
+
+describe('company-specific voucher types and unused tax ledgers', () => {
+  it("uses the company's own voucher type names (e.g. Sales-Seeds)", async () => {
+    const s = supa();
+    const cfg = { company_name: 'SOLAR SEEDS - (2024 To 2027)', sales_voucher_type: 'Sales-Seeds', sales_ledger_name: 'Credit Sales-Seeds' };
+    s.setDefault('invoices', { data: { id: 'i1', invoice_no: 'INV-1', distributor_id: 'd1', issued_at: '2026-11-02T06:00:00Z', taxable_value: 100, cgst: 0, sgst: 0, igst: 0, cess: 0, round_off: 0, grand_total: 100 }, error: null });
+    s.setDefault('distributors', { data: { name: 'Dealer', legal_name: 'Dealer' }, error: null });
+    const x = await renderTallyXml({ ...INT, config: cfg }, 'invoice', 'i1');
+    expect(x).toContain('VCHTYPE="Sales-Seeds"');
+    expect(x).toContain('<VOUCHERTYPENAME>Sales-Seeds</VOUCHERTYPENAME>');
+    expect(x).toContain('<LEDGERNAME>Credit Sales-Seeds</LEDGERNAME>');
+  });
+  it('a blank GST ledger is fine for exempt sales but a taxed document says which ledger to set', async () => {
+    const s = supa();
+    const cfg = { company_name: 'X', cgst_ledger_name: '', sgst_ledger_name: '' };
+    s.setDefault('distributors', { data: { name: 'Dealer' }, error: null });
+    s.setDefault('invoices', { data: { id: 'i1', invoice_no: 'INV-2', distributor_id: 'd1', issued_at: '2026-11-02T06:00:00Z', taxable_value: 100, cgst: 9, sgst: 9, igst: 0, cess: 0, round_off: 0, grand_total: 118 }, error: null });
+    await expect(renderTallyXml({ ...INT, config: cfg }, 'invoice', 'i1')).rejects.toThrow(/INV-2 carries tax but no Tally ledger is set/);
   });
 });
