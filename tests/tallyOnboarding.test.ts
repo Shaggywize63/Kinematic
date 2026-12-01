@@ -202,3 +202,11 @@ describe('connector version gate', () => {
     expect(connectorOlderThan('dev', '0.4.0')).toBe(false);
   });
 });
+
+import { LATEST_CONNECTOR_VERSION } from '../src/services/distribution/integrations/tally.onboarding';
+describe('latest connector version', () => {
+  it('matches the connector package, so "Update available" never points at a version that does not exist', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    expect(LATEST_CONNECTOR_VERSION).toBe(require('../tally-agent/package.json').version);
+  });
+});

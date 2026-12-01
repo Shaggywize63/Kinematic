@@ -20,7 +20,7 @@ import { pinnedCompany } from '../../services/distribution/integrations/enqueue.
 import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
-  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName,
+  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName, LATEST_CONNECTOR_VERSION,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
@@ -80,6 +80,8 @@ export const getHealth = asyncHandler<AuthRequest>(async (req, res) => {
   return ok(res, {
     ...health,
     agent_version: integ.agent_version,
+    latest_agent_version: LATEST_CONNECTOR_VERSION,
+    agent_update_available: connectorOlderThan(integ.agent_version, LATEST_CONNECTOR_VERSION),
     last_seen_at: integ.last_seen_at,
     profile: integ.tally_profile ? {
       companies: integ.tally_profile.companies ?? [], current_company: integ.tally_profile.current_company ?? null,
@@ -137,7 +139,7 @@ export const requestVoucherPull = asyncHandler<AuthRequest>(async (req, res) => 
   if (!integ) return notFound(res, 'Tally integration not found');
   // Status pull arrived in connector 0.4.0; an older one answers "Unknown command pull_vouchers".
   if (connectorOlderThan(integ.agent_version, '0.4.0')) {
-    return badRequest(res, `The connector on the Tally PC is version ${integ.agent_version}; pulling order status needs 0.4.0 or later. Download the latest connector from "Connect / re-connect a Tally PC" and run it on that PC.`);
+    return badRequest(res, `The connector on the Tally PC is version ${integ.agent_version}; pulling order status needs 0.4.0 or later. Click "Download connector" in Set up & sync on that PC and run it (enter the new pairing code it asks for).`);
   }
   const cmd: Command = { id: crypto.randomUUID(), type: 'pull_vouchers' };
   await queueCommand(integ.id, integ.pending_commands, cmd);
