@@ -61,6 +61,12 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_planning_avg_ctc', cols: ['org_id', 'department_id'], name: 'hrms_plan_avgctc_org_dep_uq' },
   { table: 'hrms_planning_settings', cols: ['org_id', 'key'], name: 'hrms_plan_setting_org_key_uq' },
   { table: 'hrms_planning_scenarios', cols: ['org_id', 'key'], name: 'hrms_plan_scn_org_key_uq', where: (r) => r.key != null },
+  // Contract labour (phase 16).
+  { table: 'hrms_contract_worker_months', cols: ['worker_id', 'month'], name: 'hrms_cwm_worker_month_uq' },
+  { table: 'hrms_contract_assignments', cols: ['org_id', 'employee_id'], name: 'hrms_ca_emp_uq' },
+  { table: 'hrms_contract_invoices', cols: ['org_id', 'contractor_id', 'month'], name: 'hrms_ci_contractor_month_uq' },
+  { table: 'hrms_contract_proofs', cols: ['org_id', 'contractor_id', 'month', 'kind'], name: 'hrms_cp_con_month_kind_uq' },
+  { table: 'hrms_contract_decisions', cols: ['org_id', 'contractor_id', 'month'], name: 'hrms_cd_contractor_month_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -155,6 +161,18 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_planning_cells: () => ({ value: 0 }),
   hrms_planning_settings: () => ({ value: '' }),
   hrms_planning_scenarios: () => ({ key: null, built_in: false, hires_per_month: 0, attrition_pct: 0, note: '', sort: 0 }),
+  // Contract labour (phase 16).
+  hrms_contract_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_contract_contractors: () => ({
+    licence_no: '', licence_from: null, licence_to: null, site: '', location_id: null, state: '',
+    pf_code: '', esi_code: '', monthly_invoice: 0, contact: '',
+  }),
+  hrms_contract_workers: () => ({ skill: 'unskilled' }),
+  hrms_contract_worker_months: () => ({ days: 0, wage_paid: 0 }),
+  hrms_contract_assignments: () => ({ skill: 'unskilled' }),
+  hrms_contract_invoices: () => ({ amount: 0, headcount: 0, reference: '' }),
+  hrms_contract_proofs: () => ({ status: 'missing', file_name: null, uploaded_on: null, verified_by: null, verified_on: null, reject_reason: null }),
+  hrms_contract_decisions: () => ({ reason: '', contractor_reply: null, by_name: '' }),
 };
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
