@@ -10,6 +10,7 @@ import { resolveLivePosition } from '../lib/livePosition';
 import { logger } from '../lib/logger';
 import { countUnreadAllowed, isNotificationEnabled } from '../services/notificationPolicy';
 import { computeAttendanceFacts } from '../lib/attendanceFacts';
+import { clientHasFlag } from '../lib/clientFlags';
 import { UNKNOWN_STORE_FALLBACK, buildFeedTitle, customerNamesBySubmission } from '../services/activityFeedTitle.service';
 import { DEMO_ORG_ID, isDemo, getMockSummary, getMockTrends, getMockFeed, getMockHeatmap, getMockLocations, getMockAttendanceToday, getMockCityPerformance, getMockOutletCoverage, getMockMobileHome, getMockBroadcasts, getMockLearningMaterials } from '../utils/demoData';
 
@@ -528,7 +529,14 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
 
   // Role-Agnostic Query: Fetch all users except strictly restricted ones (Admin/Client)
   // Fix: PostgREST .in/.not in expects a simple parenthesized list: (val1,val2,val3)
-  const restrictedRoles = ['admin', 'super_admin'];
+  //
+  // Opt-in per client (`clients.settings.live_tracking_includes_managers`): a
+  // tenant whose managers are in the field with the team — e.g. an Operation
+  // Head who runs their own visits — wants them on the live map too. Off by
+  // default, so every other tenant keeps the field-reps-only map this page has
+  // always shown. The platform master (`super_admin`) is never tracked either way.
+  const includeManagers = await clientHasFlag(user.client_id, 'live_tracking_includes_managers');
+  const restrictedRoles = includeManagers ? ['super_admin'] : ['admin', 'super_admin'];
   
   let execQuery = supabaseAdmin
     .from('users')
@@ -569,7 +577,11 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
   let execs = (execsRaw || []).filter((u: any) => {
     const rel = Array.isArray(u.org_role) ? u.org_role[0] : u.org_role;
     const scope = rel?.data_scope;
-    const isManagerTier = ADMIN_TIER.has(String(u.role || '').toLowerCase()) && (scope === 'team' || scope === 'all');
+    // `includeManagers` tenants keep their manager tier on the map (that is the
+    // whole point of the flag), so this drop only applies to everyone else.
+    const isManagerTier = !includeManagers
+      && ADMIN_TIER.has(String(u.role || '').toLowerCase())
+      && (scope === 'team' || scope === 'all');
     return !isManagerTier;
   });
 
