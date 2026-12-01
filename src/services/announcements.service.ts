@@ -149,11 +149,41 @@ const CHANGES: Array<{ t: string; d: string }> = [
   { t: 'Recent updates, rebuilt', d: "On a lead's Timeline: fuller note cards with the time in IST, and one tap to log a note as a call, a visit or a follow-up." },
 ];
 
+/** Words that mean a role or a mailbox, never a person. */
+const NOT_A_NAME = new Set(['admin', 'admins', 'administrator', 'user', 'users', 'team', 'info', 'support', 'office', 'sales', 'hr', 'account', 'accounts', 'owner', 'manager', 'contact', 'test', 'demo']);
+
+/**
+ * The first name to greet, or "there".
+ *
+ * A `users.name` is whatever somebody typed when the login was made, and in real data it is often the
+ * COMPANY ("Quick Pure Foods and Beverage Pvt Ltd") or a ROLE ("Agni-admin", "EFocus Admin"). Taking
+ * the first word of those gives "Hello Quick" and "Hello Agni-admin" — worse than not greeting at
+ * all, because it is visibly machine-made and it is wrong about who the reader is.
+ *
+ * So a first word is used only when it reads like a given name: letters (with the marks names carry)
+ * and nothing else, two to twenty of them, not a role word, and not the start of the client's own
+ * name. Anything else falls back to "there", which is never wrong.
+ */
+export function greetingName(recipientName?: string | null, clientName?: string | null): string {
+  const first = String(recipientName ?? '').trim().split(/\s+/)[0] ?? '';
+  // `\p{M}` is not optional padding: Indic scripts write vowels as combining marks, so "अनुराग" is
+  // letters AND marks. Letters alone would refuse most names written in the scripts our customers
+  // actually use, and greet them as "there".
+  if (!/^[\p{L}][\p{L}\p{M}'’-]*$/u.test(first)) return 'there';   // digits, dots, "Agni-admin" joins
+  if (first.length < 2 || first.length > 20) return 'there';
+  const lower = first.toLowerCase();
+  if (NOT_A_NAME.has(lower)) return 'there';
+  if (lower.includes('admin')) return 'there';
+  const client = String(clientName ?? '').trim().toLowerCase();
+  if (client && (client === lower || client.startsWith(`${lower} `))) return 'there';
+  return first;
+}
+
 export function renderNewDesignEmail(d: NewDesignEmailData = {}): { subject: string; html: string; text: string } {
   const base = brandBase();
   const dashboardUrl = d.dashboardUrl || base;
   const tourUrl = d.tourUrl || `${base}/dashboard?tour=new-design`;
-  const who = (d.recipientName || '').trim().split(/\s+/)[0] || 'there';
+  const who = greetingName(d.recipientName, d.clientName);
   const subject = 'Your Kinematic dashboard has a new look';
 
   const rows = CHANGES.map((c) => `<tr>
