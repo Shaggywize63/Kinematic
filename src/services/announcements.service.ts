@@ -29,7 +29,8 @@
  * customer addresses.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { adminClientFor, currentProjectKey, runWithProject } from '../lib/projects';
+import { adminClientFor, currentProjectKey, isKnownProject, runWithProject } from '../lib/projects';
+import { isProjectDisabled } from './notificationPolicy';
 import { isClientAdminRole } from './clientAdmins.service';
 import { sendEmail } from './crm/emails.service';
 import {
@@ -229,7 +230,10 @@ export interface AnnouncementReport {
   /** Per-recipient result; empty on a dry run. */
   results: SendOutcome[];
   subject: string;
+  /** What was ASKED for, and what will actually happen — they differ where a project forbids one. */
   channels: { email: boolean; inApp: boolean };
+  /** Anything the caller should know that the counts do not say. Shown on a dry run too. */
+  notes: string[];
 }
 
 export interface SendAnnouncementOpts {
@@ -282,11 +286,27 @@ export async function sendNewDesignAnnouncement(opts: SendAnnouncementOpts = {})
   const project = opts.project || KINEMATIC_PROJECT;
   const dryRun = opts.dryRun !== false;
   const include = opts.include && opts.include.length ? opts.include : (['customer'] as RecipientClass[]);
-  const channels = { email: opts.channels?.email !== false, inApp: opts.channels?.inApp !== false };
+  const asked = { email: opts.channels?.email !== false, inApp: opts.channels?.inApp !== false };
 
   // Everything runs inside the project, because the mailer and the notifications table are both
   // reached through the ambient project key (lib/projects → currentProjectKey).
   return runWithProject(project, async () => {
+    const notes: string[] = [];
+    if (!isKnownProject(project)) {
+      notes.push(`The project "${project}" is not configured on this server, so this ran against "${currentProjectKey()}" instead.`);
+    }
+    /**
+     * A project can have notifications switched off ENTIRELY (NOTIFICATIONS_DISABLED_PROJECTS, which
+     * defaults to the Tata `default` project). Writing bell rows there anyway would quietly overrule a
+     * deliberate operational decision, so the in-app channel stands down and says so. The email still
+     * goes: that switch is about notification delivery, not about whether we may write to a customer.
+     */
+    const inAppBlocked = asked.inApp && isProjectDisabled(currentProjectKey());
+    if (inAppBlocked) {
+      notes.push(`In-app notices are switched off for the "${currentProjectKey()}" project, so only the email goes. Nothing was written to the notification bell.`);
+    }
+    const channels = { email: asked.email, inApp: asked.inApp && !inAppBlocked };
+
     const admin = opts.admin ?? adminClientFor(project);
     const all = await listClientAdminRecipients(admin);
     const selected = all.filter((r) => include.includes(r.kind));
@@ -308,6 +328,7 @@ export async function sendNewDesignAnnouncement(opts: SendAnnouncementOpts = {})
       results: [],
       subject,
       channels,
+      notes,
     };
     if (dryRun) return report;
 

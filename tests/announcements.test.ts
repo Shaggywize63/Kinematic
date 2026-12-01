@@ -267,6 +267,44 @@ describe('sendNewDesignAnnouncement', () => {
     expect(report.results.find((r) => r.emailStatus === 'failed')!.error).toMatch(/hard bounce/);
   });
 
+  test('a project with notifications switched off gets the email only, and is told so', async () => {
+    // NOTIFICATIONS_DISABLED_PROJECTS defaults to the Tata `default` project, and the policy is
+    // active outside tests — so turn it on here to exercise the real production shape.
+    const prev = { policy: process.env.NOTIFICATION_POLICY, disabled: process.env.NOTIFICATIONS_DISABLED_PROJECTS };
+    process.env.NOTIFICATION_POLICY = 'on';
+    process.env.NOTIFICATIONS_DISABLED_PROJECTS = 'default';
+    try {
+      const { client, inserted } = makeAdmin({ users: USERS, clients: CLIENTS });
+      const report = await sendNewDesignAnnouncement({ admin: client, dryRun: false, project: 'default' });
+
+      expect(report.channels.inApp).toBe(false);           // asked for, and stood down
+      expect(report.channels.email).toBe(true);
+      expect(inserted.notifications).toBeUndefined();      // nothing written to the bell
+      expect(report.notes.join(' ')).toMatch(/switched off/i);
+      expect(sendEmail).toHaveBeenCalledTimes(2);          // the email still goes
+      expect(report.results.every((r) => r.inApp === false)).toBe(true);
+    } finally {
+      process.env.NOTIFICATION_POLICY = prev.policy;
+      process.env.NOTIFICATIONS_DISABLED_PROJECTS = prev.disabled;
+    }
+  });
+
+  test('a dry run says it too, so the limitation is known BEFORE sending', async () => {
+    const prev = { policy: process.env.NOTIFICATION_POLICY, disabled: process.env.NOTIFICATIONS_DISABLED_PROJECTS };
+    process.env.NOTIFICATION_POLICY = 'on';
+    process.env.NOTIFICATIONS_DISABLED_PROJECTS = 'default';
+    try {
+      const { client } = makeAdmin({ users: USERS, clients: CLIENTS });
+      const report = await sendNewDesignAnnouncement({ admin: client, project: 'default' });
+      expect(report.dryRun).toBe(true);
+      expect(report.channels.inApp).toBe(false);
+      expect(report.notes.join(' ')).toMatch(/switched off/i);
+    } finally {
+      process.env.NOTIFICATION_POLICY = prev.policy;
+      process.env.NOTIFICATIONS_DISABLED_PROJECTS = prev.disabled;
+    }
+  });
+
   test('a thrown mailer error is caught, so one bad address cannot abandon the run', async () => {
     const { client } = makeAdmin({ users: USERS, clients: CLIENTS });
     sendEmail.mockRejectedValueOnce(new Error('provider timeout')).mockResolvedValueOnce({ status: 'sent' });

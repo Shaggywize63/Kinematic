@@ -29,6 +29,21 @@ const router = Router();
 
 const BUCKETS: RecipientClass[] = ['customer', 'internal', 'placeholder'];
 
+/**
+ * The tenants this may be run against, named explicitly. `kinematic` is the default for every
+ * announcement (see the repo's agent guide); `default` is Tata, whose admins live in their own
+ * project and who must therefore be asked for by name. Anything else is refused rather than
+ * silently falling back — a typo here would announce to the wrong tenant's customers.
+ */
+const PROJECTS = new Set(['kinematic', 'default']);
+
+function projectFrom(raw: unknown): string | undefined {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v) return undefined;
+  if (!PROJECTS.has(v)) throw new AppError(400, `Unknown tenant "${v}". Use kinematic (the default) or default (Tata).`, 'VALIDATION');
+  return v;
+}
+
 router.use((req: Request, _res: Response, next) => {
   const user = (req as AuthRequest).user as { role?: string; email?: string; client_id?: string } | undefined;
   if (!isPlatformOperator(user)) {
@@ -48,7 +63,11 @@ function includeFrom(raw: unknown): RecipientClass[] | undefined {
 }
 
 router.get('/new-design/recipients', asyncHandler(async (req: Request, res: Response) => {
-  res.json(await sendNewDesignAnnouncement({ dryRun: true, include: includeFrom(req.query.include) }));
+  res.json(await sendNewDesignAnnouncement({
+    dryRun: true,
+    include: includeFrom(req.query.include),
+    project: projectFrom(req.query.project),
+  }));
 }));
 
 router.get('/new-design/preview', asyncHandler(async (req: Request, res: Response) => {
@@ -64,13 +83,14 @@ router.post('/new-design', asyncHandler(async (req: Request, res: Response) => {
   }
   const actor = (req as AuthRequest).user as { id?: string; email?: string } | undefined;
   const include = includeFrom(b.include);
+  const project = projectFrom(b.project);
   const channels = {
     email: (b.channels as { email?: boolean } | undefined)?.email !== false,
     inApp: (b.channels as { in_app?: boolean } | undefined)?.in_app !== false,
   };
-  logger.info(`[announce] new-design send by ${actor?.email ?? 'unknown'} include=${(include ?? ['customer']).join(',')} email=${channels.email} inApp=${channels.inApp}`);
+  logger.info(`[announce] new-design send by ${actor?.email ?? 'unknown'} project=${project ?? 'kinematic'} include=${(include ?? ['customer']).join(',')} email=${channels.email} inApp=${channels.inApp}`);
   const report = await sendNewDesignAnnouncement({
-    dryRun: false, include, channels, actorUserId: actor?.id,
+    dryRun: false, include, channels, project, actorUserId: actor?.id,
   });
   const failed = report.results.filter((r) => r.emailStatus === 'failed').length;
   logger.info(`[announce] new-design done: ${report.results.length - failed} sent, ${failed} failed`);
