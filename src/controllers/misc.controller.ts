@@ -1427,6 +1427,18 @@ export const getClients = asyncHandler<AuthRequest>(async (req, res) => {
   const isManagement = ['admin', 'super_admin', 'main_admin', 'sub_admin', 'platform_admin', 'hr', 'city_manager', 'supervisor'].includes(user.role?.toLowerCase())
   if (isViewer) {
     query = query.in('org_id', Array.from(new Set([user.org_id, ...viewerOrgs])))
+  } else if (isUUID(user.client_id)) {
+    // A CLIENT-PINNED caller only ever sees their own client — checked before
+    // the role branches below, because a client's own staff legitimately hold
+    // management roles (Aadinath runs on one `admin` + seven `sub_admin`
+    // logins). Those roles used to fall through to the management branch and,
+    // whenever strict tenant scope was off for the request, returned EVERY
+    // active client on the platform: the Activity Management "Client
+    // Organization" picker listed all 17 customers to a single customer's
+    // staff. The JWT pins client_id, so this cannot be widened by a header or
+    // query param, and it holds on every project including Tata `default` —
+    // no client's staff has any business reading another client's name.
+    query = query.eq('id', user.client_id)
   } else if (!isManagement) {
     query = query.eq('org_id', user.org_id)
   } else if (usesStrictTenantScope() && !isPlatformOperator(user) && isUUID(user.org_id)) {
