@@ -2601,7 +2601,12 @@ accounts.get('/:id/deals', wrap(async (req, res) => res.json(
 // "no linked leads" (empty list) rather than a 500, matching how owners.helper.ts degrades.
 accounts.get('/:id/leads', wrap(async (req, res) => {
   try {
-    return res.json(await crud.list('crm_leads', orgId(req), { account_id: req.params.id, ...req.query }));
+    const rows = await crud.list('crm_leads', orgId(req), { account_id: req.params.id, ...req.query }) as Array<Record<string, unknown>>;
+    // Stamp the nodal (primary) contact's name so the account's "what's missing" panel can tell a lead
+    // that HAS a contact from one that doesn't — the primary contact lives in crm_lead_contacts, not on
+    // the lead row, so an unstamped list makes every lead read as "missing a contact".
+    await stampPrimaryContactOnLeads(orgId(req), rows);
+    return res.json(rows);
   } catch (e) {
     if (blamesOptional(e as DbError, ['account_id'])) return res.json([]);
     throw e;

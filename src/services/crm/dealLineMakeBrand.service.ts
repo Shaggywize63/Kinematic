@@ -145,9 +145,14 @@ export async function resolveLineCustomFields(input: ResolveInput): Promise<Reco
       if (hit.status === 'no_table') continue; // lists not set up yet: skip storage silently
       cur[idKey] = String(wanted); cur[nameKey] = hit.name;
     } else if (product && typeof product[idKey] === 'string' && product[idKey]) {
-      // No explicit value: default from the product (a missing product column / list = no default).
+      // No explicit value: default from the product's master link (a missing product column / list = no default).
       const hit = await lookup(kind, orgId, String(product[idKey]), false);
       if (hit.status === 'ok') { cur[idKey] = String(product[idKey]); cur[nameKey] = hit.name; }
+    } else if (kind === 'make' && product && typeof product.make === 'string' && product.make.trim()) {
+      // Products now store their manufacturer as the free-text `make` (not a master make_id). With no
+      // master link anywhere, snapshot that text onto the line as make_name so the deal still REFLECTS the
+      // product's make (the reported "Make not reflecting in the deal" bug) instead of showing nothing.
+      cur.make_name = product.make.trim();
     }
   }
   if ('funnel_ref' in extras) cur.funnel_ref = blankToNull(extras.funnel_ref);
