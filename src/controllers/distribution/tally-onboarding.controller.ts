@@ -20,11 +20,13 @@ import { pinnedCompany } from '../../services/distribution/integrations/enqueue.
 import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
-  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName,
+  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName, LATEST_CONNECTOR_VERSION,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
 
+/** GUIDs per existence lookup (each ~45 chars; keeps the PostgREST URL well under its limit). */
+const MASTER_LOOKUP_CHUNK = 40;
 const MAX_MASTERS_PER_POST = 500;
 const isUuid = (s: unknown): s is string =>
   typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
@@ -78,6 +80,8 @@ export const getHealth = asyncHandler<AuthRequest>(async (req, res) => {
   return ok(res, {
     ...health,
     agent_version: integ.agent_version,
+    latest_agent_version: LATEST_CONNECTOR_VERSION,
+    agent_update_available: connectorOlderThan(integ.agent_version, LATEST_CONNECTOR_VERSION),
     last_seen_at: integ.last_seen_at,
     profile: integ.tally_profile ? {
       companies: integ.tally_profile.companies ?? [], current_company: integ.tally_profile.current_company ?? null,
@@ -119,9 +123,24 @@ export const requestMasterPull = asyncHandler<AuthRequest>(async (req, res) => {
 });
 
 /** Queue a "pull voucher/order status from Tally" command (the fetch-back half of 2-way order sync). */
+/** True when a connector version (e.g. "0.3.2") is older than `min` ("0.4.0"). Unknown versions are not blocked. */
+export function connectorOlderThan(version: string | null | undefined, min: string): boolean {
+  const parse = (v: string) => v.split('.').map(x => parseInt(x, 10) || 0);
+  if (!version || !/^\d+(\.\d+)*$/.test(version.trim())) return false;
+  const a = parse(version.trim()); const b = parse(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  }
+  return false;
+}
+
 export const requestVoucherPull = asyncHandler<AuthRequest>(async (req, res) => {
   const integ = await loadTallyIntegration(req.user!.org_id, req.params.id, req.user);
   if (!integ) return notFound(res, 'Tally integration not found');
+  // Status pull arrived in connector 0.4.0; an older one answers "Unknown command pull_vouchers".
+  if (connectorOlderThan(integ.agent_version, '0.4.0')) {
+    return badRequest(res, `The connector on the Tally PC is version ${integ.agent_version}; pulling order status needs 0.4.0 or later. Click "Download connector" in Set up & sync on that PC and run it (enter the new pairing code it asks for).`);
+  }
   const cmd: Command = { id: crypto.randomUUID(), type: 'pull_vouchers' };
   await queueCommand(integ.id, integ.pending_commands, cmd);
   return ok(res, { queued: true });
@@ -350,14 +369,25 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
   const kind: MasterKind | null = req.body?.kind === 'stock_item' ? 'stock_item' : req.body?.kind === 'party' ? 'party' : null;
   if (!kind) { res.status(400).json({ ok: false, error: 'kind must be stock_item or party' }); return; }
   const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items.slice(0, MAX_MASTERS_PER_POST) : [];
-  const items = rawItems.map(sanitiseMaster).filter((x): x is NonNullable<typeof x> => !!x);
+  // One row per Tally GUID: a batch that repeats a GUID must not collide with itself on insert.
+  const byGuid = new Map<string, NonNullable<ReturnType<typeof sanitiseMaster>>>();
+  for (const it of rawItems.map(sanitiseMaster)) if (it) byGuid.set(it.tally_guid, it);
+  const items = Array.from(byGuid.values());
   const now = new Date().toISOString();
 
   if (items.length > 0) {
     // Existing rows keep their status/match; only data + last_seen are refreshed.
-    const { data: existing } = await supabaseAdmin.from('distribution_tally_masters')
-      .select('tally_guid').eq('integration_id', integ.id).eq('kind', kind).in('tally_guid', items.map(i => i.tally_guid));
-    const have = new Set((existing ?? []).map(e => e.tally_guid as string));
+    // Tally GUIDs are ~45 characters, so the lookup goes in small chunks: a whole batch in one
+    // .in() overruns PostgREST's URL limit, the lookup fails, every row then looks new and the
+    // insert of a second pull collides with the first (HTTP 500 on /masters).
+    const have = new Set<string>();
+    const guids = items.map(i => i.tally_guid);
+    for (let i = 0; i < guids.length; i += MASTER_LOOKUP_CHUNK) {
+      const { data: existing, error: lookErr } = await supabaseAdmin.from('distribution_tally_masters')
+        .select('tally_guid').eq('integration_id', integ.id).eq('kind', kind).in('tally_guid', guids.slice(i, i + MASTER_LOOKUP_CHUNK));
+      if (lookErr) { logger.error({ integration_id: integ.id, err: lookErr.message }, 'tally masters lookup failed'); res.status(500).json({ ok: false, error: 'lookup failed' }); return; }
+      for (const e of existing ?? []) have.add(e.tally_guid as string);
+    }
     const fresh = items.filter(i => !have.has(i.tally_guid));
     const known = items.filter(i => have.has(i.tally_guid));
 
@@ -375,7 +405,7 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
       const { data: cand } = await supabaseAdmin.from(table).select(cols).eq('org_id', integ.org_id).limit(10000);
       const candidates = (cand ?? []) as unknown as MatchCandidate[];
       const { data: taken } = await supabaseAdmin.from('distribution_tally_masters')
-        .select('matched_ref_id').eq('integration_id', integ.id).eq('kind', kind).not('matched_ref_id', 'is', null);
+        .select('matched_ref_id').eq('integration_id', integ.id).eq('kind', kind).not('matched_ref_id', 'is', null).limit(20000);
       const used = new Set((taken ?? []).map(t => t.matched_ref_id as string));
       const rows = fresh.map(it => {
         const { tally_guid, name, ...data } = it;
@@ -387,7 +417,9 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
           status: m ? 'matched' : 'new', matched_ref_id: m?.id ?? null, match_method: m?.method ?? null, last_seen_at: now,
         };
       });
-      const { error } = await supabaseAdmin.from('distribution_tally_masters').insert(rows);
+      // ignoreDuplicates: a row stored by an overlapping pull is kept as it is (never a 500).
+      const { error } = await supabaseAdmin.from('distribution_tally_masters')
+        .upsert(rows, { onConflict: 'integration_id,kind,tally_guid', ignoreDuplicates: true });
       if (error) { logger.error({ integration_id: integ.id, err: error.message }, 'tally masters insert failed'); res.status(500).json({ ok: false, error: 'store failed' }); return; }
     }
   }
