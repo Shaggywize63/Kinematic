@@ -54,20 +54,25 @@ the task stopped: `schtasks /Run /TN "Kinematic Tally Connector"`.
 
 ## What gets pushed to Tally
 
-| Kinematic event | Tally object | Notes |
+Kinematic is the source for dealers, products and sales documents; Tally receives them and the
+result (Tally voucher number, present / cancelled, error) comes back to Kinematic's **Sync log**.
+
+| Kinematic record | Tally object | Notes |
 |---|---|---|
-| Invoice (status=issued) | Sales voucher | GST as separate ledger entries; round-off included. **Item invoice** (stock items, quantities, rates) when every line is linked to a Tally stock item through *Pull from Tally* and the lines add up to the invoice; otherwise the same ledger-only voucher as before. |
-| Payment (status=cleared) | Receipt voucher | Bill allocations link it to the invoice (Agst Ref). Cash debits the Cash ledger, everything else the Bank ledger. |
-| Return (credited / approved) | Credit Note | Sales-returns ledger debited; party credited. |
-| Approved order *(opt-in: `sync_orders`)* | Sales Order | Items and order due date; no taxes (they belong on the invoice). Refused with a clear message if a line's product is not linked. Orders are not auto-closed by the later invoice. |
-| New dealer *(opt-in: `auto_create_ledgers`)* | Sundry Debtor ledger | GSTIN, state, address, credit limit and period. Dealers already linked to a Tally ledger are skipped. |
-| New product *(opt-in: `auto_create_stock_items`)* | Stock item (+ unit) | No stock group is set, so a missing group cannot fail the import. |
+| Dealer *(opt-in: `auto_create_ledgers`, or **Send all dealers & products**)* | Sundry Debtor ledger | GSTIN, PAN (or taken from the GSTIN), state, address, mobile, email, credit limit and period; the dealer code is added as an alias. Edits are pushed as an Alter. |
+| Product *(opt-in: `auto_create_stock_items`, or **Send all dealers & products**)* | Stock item (+ unit, + stock group) | SKU code as part number and alias, stock group = product category (created if missing), unit, HSN, GST rates (CGST/SGST/IGST/cess; 0% products marked Exempt), selling rate from the active price list. Edits are pushed as an Alter. |
+| Order *(opt-in: `sync_orders`)* | Sales Order | Sent when **approved** (default) or as soon as **placed** (`order_sync_trigger`). List rate, item + scheme discount %, free goods (zero-value lines), GST ledgers, round-off, grand total. An edit to an open order is pushed as an Alter; a cancelled order cancels the Tally voucher. Products created by Kinematic count as linked, so no manual pull is needed. |
+| Invoice (status=issued) | Sales voucher | GST as separate ledger entries; round-off included; IRN, e-way bill and reverse charge noted. Totals are validated before posting. **Item invoice** when every line is linked to a Tally stock item and the lines add up; otherwise ledger-only. A cancelled invoice cancels the voucher. |
+| Payment (status=cleared) | Receipt voucher | Bill allocations against invoices (Agst Ref), remainder On Account. Cash debits Cash, other modes (UPI / cheque / NEFT…) the Bank ledger, with the UTR / cheque number in the narration. A bounced or cancelled payment cancels the voucher. |
+| Return (credited / approved) | Credit Note | Sales-returns ledger and GST debited, party credited against the original invoice. A rejected return cancels the credit note. |
 
-The three opt-in switches live in the integration's `config` and are toggled in the dashboard under
-**Set up & sync → Automatic sending**. They are all off by default. Only records created after a switch
-is turned on (within the poller's window) are sent.
+**Send all dealers & products** (Set up & sync) queues every active dealer and product that is not
+in Tally yet, so Tally is complete before orders start flowing. Records already linked through
+*Pull from Tally* are skipped; failed pushes are retried.
 
-Master pushes treat Tally's "already exists" as success (connector 0.3.0+), so a re-send is harmless.
+Masters are never duplicated: Tally's "already exists" counts as done, and the Kinematic code is the
+alias. From connector 0.5.0 a push only counts as done when every error is an "already exists" one,
+and cancellations are recognised directly (older connectors are handled on the server).
 The ledgers named in the integration must exist in the Tally company; the dashboard checklist finds
 missing ones and can create them with one click.
 

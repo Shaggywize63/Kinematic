@@ -126,3 +126,15 @@ test('master pushes treat "already exists" as done; vouchers still fail on it', 
   const bad = "<RESPONSE><CREATED>0</CREATED><ERRORS>1</ERRORS><LINEERROR>Group 'Foo' does not exist</LINEERROR></RESPONSE>";
   assert.strictEqual(T.parseImportResponse(bad, { tolerateExisting: true }).ok, false);
 });
+
+test('parseImportResponse: a cancel counts as done, and "already exists" only excuses itself', () => {
+  assert.strictEqual(T.parseImportResponse('<RESPONSE><CREATED>0</CREATED><CANCELLED>1</CANCELLED><ERRORS>0</ERRORS></RESPONSE>').ok, true);
+  assert.strictEqual(T.parseImportResponse('<RESPONSE><ALTERED>1</ALTERED><ERRORS>0</ERRORS></RESPONSE>').ok, true);
+  // Unit and group already exist, but the stock item itself failed: must NOT be reported as success.
+  const masked = '<RESPONSE><CREATED>0</CREATED><ERRORS>3</ERRORS><LINEERROR>Unit \'PKT\' already exists</LINEERROR><LINEERROR>Stock Group \'Carrot\' already exists</LINEERROR><LINEERROR>Could not set GST rate</LINEERROR></RESPONSE>';
+  const r = T.parseImportResponse(masked, { tolerateExisting: true });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.error, 'Could not set GST rate');
+  const allExist = '<RESPONSE><CREATED>1</CREATED><ERRORS>2</ERRORS><LINEERROR>Unit \'PKT\' already exists</LINEERROR><LINEERROR>Stock Group \'Carrot\' already exists</LINEERROR></RESPONSE>';
+  assert.strictEqual(T.parseImportResponse(allExist, { tolerateExisting: true }).ok, true);
+});

@@ -113,25 +113,56 @@ describe('renderInvoice', () => {
 describe('renderOrder / master renderers / dispatcher', () => {
   function seedOrder(linked: boolean) {
     const s = supa(); s.reset();
-    s.setDefault('orders', { data: { id: 'o1', order_no: 'ORD-9', distributor_id: 'd1', placed_at: '2026-10-02T00:00:00Z', taxable_value: 8500, notes: null }, error: null });
-    s.setDefault('order_items', { data: [{ sku_id: 's1', sku_name: 'TMT', qty: 100, taxable_value: 5000 }, { sku_id: 's2', sku_name: 'Cement', qty: 10, taxable_value: 3500 }], error: null });
+    s.setDefault('orders', { data: { id: 'o1', order_no: 'ORD-9', distributor_id: 'd1', placed_at: '2026-10-02T00:00:00Z', taxable_value: 8500, cgst: 765, sgst: 765, igst: 0, cess: 0, round_off: 0, grand_total: 10030, notes: null, tally_voucher_no: null }, error: null });
+    s.setDefault('order_items', { data: [{ sku_id: 's1', sku_name: 'TMT', qty: 100, unit_price: 55, taxable_value: 5000 }, { sku_id: 's2', sku_name: 'Cement', qty: 10, unit_price: 350, taxable_value: 3500 }, { sku_id: 's1', sku_name: 'TMT', qty: 5, unit_price: 55, taxable_value: 0, is_free_good: true }], error: null });
     s.setDefault('distribution_external_party_map', { data: null, error: null });
     s.setDefault('distributors', { data: { name: 'Sharma', legal_name: 'Sharma Traders' }, error: null });
     s.setDefault('distribution_tally_masters', (c: any) => c.eqs.kind === 'party' ? { data: null, error: null }
       : { data: linked ? [{ name: 'TMT Bar 12mm', data: { unit: 'Kgs' }, matched_ref_id: 's1' }, { name: 'Cement OPC', data: { unit: 'Bag' }, matched_ref_id: 's2' }]
                        : [{ name: 'TMT Bar 12mm', data: { unit: 'Kgs' }, matched_ref_id: 's1' }], error: null });
   }
-  it('Sales Order carries the order number, due date and party amount (no taxes)', async () => {
+  it('Sales Order carries the order number, due date, GST ledgers, discounts, free goods and the grand total', async () => {
     seedOrder(true);
     const xml = await renderTallyXml(INT, 'order', 'o1');
     expect(xml).toContain('VCHTYPE="Sales Order"');
+    expect(xml).toContain('REMOTEID="KIN-ORD-o1"');
     expect(xml).toContain('<ORDERNO>ORD-9</ORDERNO>');
     expect(xml).toContain('<ORDERDUEDATE>20261002</ORDERDUEDATE>');
-    expect(xml).toContain('<AMOUNT>-8500.00</AMOUNT>');
+    expect(xml).toContain('<AMOUNT>-10030.00</AMOUNT>');                 // party = grand total
+    expect(xml).toMatch(/<LEDGERNAME>CGST<\/LEDGERNAME>\s*<ISDEEMEDPOSITIVE>No<\/ISDEEMEDPOSITIVE>\s*<AMOUNT>765.00<\/AMOUNT>/);
+    expect(xml).toContain('<RATE>55/Kgs</RATE>');                        // list rate…
+    expect(xml).toContain('<DISCOUNT>9.09</DISCOUNT>');                  // …and the discount that nets it to 5000
+    expect(xml).toContain('<RATE>0/Kgs</RATE>');                         // the free good still carries its quantity
+    expect(xml).toContain('<BILLEDQTY> 5 Kgs</BILLEDQTY>');
   });
   it('refuses an order with unlinked products and names them', async () => {
     seedOrder(false);
-    await expect(renderOrder(INT, 'o1')).rejects.toThrow(/not linked to Tally stock items: Cement/);
+    await expect(renderOrder(INT, 'o1')).rejects.toThrow(/not in Tally yet: Cement/);
+  });
+  it('refuses an order whose totals do not add up, before anything reaches Tally', async () => {
+    seedOrder(true);
+    supa().setDefault('orders', { data: { id: 'o1', order_no: 'ORD-9', distributor_id: 'd1', placed_at: '2026-10-02T00:00:00Z', taxable_value: 8500, cgst: 765, sgst: 765, grand_total: 9000 }, error: null });
+    await expect(renderOrder(INT, 'o1')).rejects.toThrow(/ORD-9 not sent: .*does not match the total/);
+  });
+  it('alter re-sends the order against its Tally voucher number; cancel cancels it', async () => {
+    seedOrder(true);
+    supa().setDefault('orders', { data: { id: 'o1', order_no: 'ORD-9', distributor_id: 'd1', placed_at: '2026-10-02T00:00:00Z', taxable_value: 8500, cgst: 765, sgst: 765, igst: 0, cess: 0, round_off: 0, grand_total: 10030, tally_voucher_no: 'SO/42' }, error: null });
+    const alt = await renderTallyXml(INT, 'order', 'o1', 'alter');
+    expect(alt).toContain('<VOUCHER DATE="2-Oct-2026" TAGNAME="Voucher Number" TAGVALUE="SO/42" VCHTYPE="Sales Order" ACTION="Alter">');
+    expect(alt).toContain('<ALLINVENTORYENTRIES.LIST>');
+    const can = await renderTallyXml(INT, 'order', 'o1', 'cancel');
+    expect(can).toContain('TAGVALUE="SO/42" VCHTYPE="Sales Order" ACTION="Cancel"');
+    expect(can).not.toContain('ALLINVENTORYENTRIES');
+  });
+  it('uses a product Kinematic pushed itself as linked (no manual pull needed)', async () => {
+    seedOrder(false);                                   // s2 (Cement) not pulled from Tally…
+    const s = supa();
+    s.setDefault('distribution_integration_events', (c: any) => c.eqs.kind === 'master_stock_item' ? { data: [{ ref_id: 's2' }], error: null } : { data: [], error: null });
+    s.setDefault('skus', { data: [{ id: 's2', name: 'Cement OPC', unit: 'Bag', tally_stock_item_name: null }], error: null });
+    s.setDefault('product_distribution_ext', { data: [{ sku_id: 's2', uom: 'BAG' }], error: null });
+    const xml = await renderOrder(INT, 'o1');            // …but synced by our own stock-item push
+    expect(xml).toContain('<STOCKITEMNAME>Cement OPC</STOCKITEMNAME>');
+    expect(xml).toContain('<BILLEDQTY> 10 Bag</BILLEDQTY>');
   });
   it('master renderers use the All Masters envelope and the voucher-consistent ledger name', async () => {
     const s = supa(); s.reset();

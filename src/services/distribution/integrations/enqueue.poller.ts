@@ -176,13 +176,22 @@ export async function enqueueForIntegration(integration: IntegrationLite) {
   // ── Opt-in outbound features (off unless switched on in Set up & sync) ──────────────────────
   const cfg = (integration.config ?? {}) as Record<string, unknown>;
 
-  // Sales Orders — approved orders only. Needs the 'order' event kind (see migrations/tally_event_kind_order.sql).
+  // Sales Orders — approved orders (default), or every order as soon as it is placed when the
+  // connection's order_sync_trigger is 'placed' (dealer-direct ordering with no approval step).
   if (cfg.sync_orders === true) {
-    const { data: orders } = await supabaseAdmin.from('orders')
-      .select('id').eq('org_id', integration.org_id).match(scope).eq('status', 'approved')
-      .gte('approved_at', sinceIso).limit(500);
+    const onPlace = cfg.order_sync_trigger === 'placed';
+    const { data: orders } = onPlace
+      ? await supabaseAdmin.from('orders')
+        .select('id').eq('org_id', integration.org_id).match(scope).in('status', ['placed', 'approved', 'invoiced', 'partially_invoiced'])
+        .gte('placed_at', sinceIso).limit(500)
+      : await supabaseAdmin.from('orders')
+        .select('id').eq('org_id', integration.org_id).match(scope).eq('status', 'approved')
+        .gte('approved_at', sinceIso).limit(500);
     enqueued += await insertEvents(integration.id, integration.org_id, 'order', 'orders', (orders ?? []).map(r => r.id as string));
   }
+
+  // Edits and cancellations of documents already in Tally: re-push as Alter (orders) or Cancel.
+  enqueued += await queueChanges(integration, scope, sinceIso, cfg.sync_orders === true);
 
   // New dealers -> Sundry Debtor ledgers (skipping dealers already linked to a Tally ledger).
   if (cfg.auto_create_ledgers === true) {
@@ -218,6 +227,24 @@ export async function enqueueForIntegration(integration: IntegrationLite) {
     const linked = await linkedRefIds(integration.id, 'stock_item');
     enqueued += await insertEvents(integration.id, integration.org_id, 'master_stock_item', 'skus',
       (skus ?? []).map(r => r.id as string).filter(id => !linked.has(id)));
+
+    // Edited products (name, price, HSN, GST rate...) -> re-push the stock item as an Alter.
+    const { data: editedSkus } = await supabaseAdmin.from('skus')
+      .select('id, updated_at, tally_synced_at').eq('org_id', integration.org_id).match(scope)
+      .gt('updated_at', sinceIso).limit(500);
+    const { data: editedExt } = await supabaseAdmin.from('product_distribution_ext')
+      .select('sku_id, updated_at').eq('org_id', integration.org_id).match(scope)
+      .gt('updated_at', sinceIso).limit(500);
+    const touched = new Map<string, string>();
+    for (const r of (editedSkus ?? []) as Array<{ id: string; updated_at: string | null }>) if (r.updated_at) touched.set(r.id, r.updated_at);
+    for (const r of (editedExt ?? []) as Array<{ sku_id: string; updated_at: string | null }>) {
+      if (r.updated_at && (!touched.has(r.sku_id) || r.updated_at > touched.get(r.sku_id)!)) touched.set(r.sku_id, r.updated_at);
+    }
+    const syncedAt = new Map(((editedSkus ?? []) as Array<{ id: string; tally_synced_at?: string | null }>).map(r => [r.id, r.tally_synced_at ?? null]));
+    const changedSkus = Array.from(touched.entries())
+      .filter(([id, u]) => { const s0 = syncedAt.get(id); return !s0 || new Date(u).getTime() > new Date(s0).getTime(); })
+      .map(([id]) => id);
+    enqueued += await requeue(integration.id, 'skus', changedSkus, 'alter');
   }
 
   // Move the watermark forward so we don't re-scan the same window every tick.
@@ -228,6 +255,83 @@ export async function enqueueForIntegration(integration: IntegrationLite) {
   if (enqueued > 0) {
     logger.info({ integration_id: integration.id, enqueued }, 'tally poller: enqueued events');
   }
+}
+
+/**
+ * Re-queue the existing event of each document so its next push is `action` (alter / cancel).
+ * Only events that already reached Tally (synced) are touched for an alter; a cancel also covers
+ * events that failed or are waiting to retry, so a document cancelled before it ever got through
+ * stops retrying instead of being created and then cancelled. A document never pushed is left alone.
+ */
+export async function requeue(integration_id: string, ref_table: string, ids: string[], action: 'alter' | 'cancel'): Promise<number> {
+  if (ids.length === 0) return 0;
+  let n = 0;
+  if (action === 'cancel') {
+    // Never reached Tally: nothing to cancel there, just stop trying.
+    const { data: stopped } = await supabaseAdmin.from('distribution_integration_events')
+      .update({ status: 'failed', next_attempt_at: null, error: 'Cancelled in Kinematic before it reached Tally' })
+      .eq('integration_id', integration_id).eq('ref_table', ref_table).in('ref_id', ids)
+      .eq('action', 'create').in('status', ['pending', 'retry_scheduled'])
+      .select('id');
+    n += (stopped ?? []).length;
+  }
+  const { data, error } = await supabaseAdmin.from('distribution_integration_events')
+    .update({ action, status: 'pending', attempts: 0, next_attempt_at: new Date().toISOString(), error: null })
+    .eq('integration_id', integration_id).eq('ref_table', ref_table).in('ref_id', ids)
+    .eq('status', 'synced').neq('action', 'cancel')
+    .select('id');
+  if (error) {
+    logger.error({ integration_id, ref_table, action, err: error.message }, 'tally poller: requeue failed');
+    return n;
+  }
+  return n + (data ?? []).length;
+}
+
+/**
+ * Documents changed in Kinematic after they were pushed: cancelled orders / invoices / bounced or
+ * cancelled payments / rejected returns are cancelled in Tally; edited orders are altered.
+ */
+async function queueChanges(integration: IntegrationLite, scope: Record<string, string>, sinceIso: string, ordersOn: boolean): Promise<number> {
+  let n = 0;
+  const ids = (rows: unknown) => ((rows ?? []) as Array<{ id: string }>).map(r => r.id);
+  const org = integration.org_id;
+
+  const { data: cancelledInv } = await supabaseAdmin.from('invoices')
+    .select('id').eq('org_id', org).match(scope).eq('status', 'cancelled').gt('updated_at', sinceIso).limit(500);
+  n += await requeue(integration.id, 'invoices', ids(cancelledInv), 'cancel');
+
+  const { data: reversedPay } = await supabaseAdmin.from('payments')
+    .select('id').eq('org_id', org).match(scope).in('status', ['bounced', 'cancelled']).gt('updated_at', sinceIso).limit(500);
+  n += await requeue(integration.id, 'payments', ids(reversedPay), 'cancel');
+
+  const { data: rejectedRet } = await supabaseAdmin.from('returns')
+    .select('id').eq('org_id', org).match(scope).in('status', ['rejected', 'cancelled']).gt('updated_at', sinceIso).limit(500);
+  n += await requeue(integration.id, 'returns', ids(rejectedRet), 'cancel');
+
+  if (ordersOn) {
+    const { data: cancelledOrd } = await supabaseAdmin.from('orders')
+      .select('id').eq('org_id', org).match(scope).eq('status', 'cancelled').gt('updated_at', sinceIso).limit(500);
+    n += await requeue(integration.id, 'orders', ids(cancelledOrd), 'cancel');
+
+    // Edited after its last successful push (updated_at later than synced_at) -> Alter. Only open
+    // orders: invoicing an order also bumps updated_at, and the invoice is a voucher of its own.
+    const { data: editedOrd } = await supabaseAdmin.from('orders')
+      .select('id, updated_at').eq('org_id', org).match(scope).in('status', ['placed', 'approved']).gt('updated_at', sinceIso).limit(500);
+    const edited = (editedOrd ?? []) as Array<{ id: string; updated_at: string }>;
+    if (edited.length > 0) {
+      const { data: evs } = await supabaseAdmin.from('distribution_integration_events')
+        .select('ref_id, synced_at').eq('integration_id', integration.id).eq('ref_table', 'orders')
+        .eq('status', 'synced').in('ref_id', edited.map(e => e.id));
+      const syncedAt = new Map(((evs ?? []) as Array<{ ref_id: string; synced_at: string | null }>).map(e => [e.ref_id, e.synced_at]));
+      const changed = edited.filter(e => {
+        const s0 = syncedAt.get(e.id);
+        // More than a minute after the push: our own status write-back must not look like an edit.
+        return !!s0 && new Date(e.updated_at).getTime() - new Date(s0).getTime() > 60_000;
+      }).map(e => e.id);
+      n += await requeue(integration.id, 'orders', changed, 'alter');
+    }
+  }
+  return n;
 }
 
 /**

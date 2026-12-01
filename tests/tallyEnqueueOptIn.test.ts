@@ -69,6 +69,7 @@ describe('Tally enqueue: a connection pinned to a company only syncs that compan
   it('an unpinned or malformed client_id leaves the whole org in scope, as before', async () => {
     await enqueueForIntegration({ ...base, config: {} });
     await enqueueForIntegration({ ...base, config: { client_id: 'not-a-uuid' } });
-    expect(matches('invoices')).toEqual([{}, {}]);
+    // two integrations x (new-issue scan + cancellation scan), none filtered by company
+    expect(matches('invoices')).toEqual([{}, {}, {}, {}]);
   });
 });

@@ -398,7 +398,7 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
  * dashboard/app can show "Synced to Tally / Cancelled in Tally". Never clobbers the event's
  * own push lifecycle status.
  */
-const REMOTE_PREFIX: Record<string, string> = { 'KIN-ORD-': 'orders', 'KIN-INV-': 'invoices', 'KIN-RET-': 'returns' };
+const REMOTE_PREFIX: Record<string, string> = { 'KIN-ORD-': 'orders', 'KIN-INV-': 'invoices', 'KIN-RET-': 'returns', 'KIN-PAY-': 'payments' };
 export const agentVouchers = asyncHandler<Request>(async (req, res) => {
   const integ = await authAgent(req, res); if (!integ) return;
   const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items.slice(0, MAX_MASTERS_PER_POST) : [];
@@ -429,11 +429,12 @@ export const agentVouchers = asyncHandler<Request>(async (req, res) => {
     if (!(evs ?? []).length) continue;     // not pushed through THIS connection: never touch the row (other companies' connections share the org)
     matched++;
 
-    if (ref_table === 'orders') {
-      await supabaseAdmin.from('orders')
-        .update({ tally_status: tallyStatus, tally_voucher_no: voucherNo, tally_checked_at: now })
-        .eq('id', ref_id).eq('org_id', integ.org_id);
-    }
+    // Write the Tally voucher number and state back onto the document itself. Invoices, returns
+    // and payments gained these columns in migrations/tally_full_sync.sql; an error (column not
+    // there yet) is ignored so the pull still completes for orders.
+    await supabaseAdmin.from(ref_table)
+      .update({ tally_status: tallyStatus, tally_voucher_no: voucherNo, tally_checked_at: now })
+      .eq('id', ref_id).eq('org_id', integ.org_id);
   }
   res.status(200).json({ ok: true, received: rawItems.length, matched });
 });
