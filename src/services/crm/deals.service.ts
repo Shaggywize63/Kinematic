@@ -223,6 +223,23 @@ export async function createDeal(org_id: string, payload: Partial<Deal>, user_id
     org_id, payload.client_id ?? null, 'deal', payload.custom_fields,
   );
 
+  // Owner resolution: an explicit owner wins. Otherwise, when the deal is being
+  // created from a lead (lead_id set), inherit that lead's owner — the same rule
+  // convertLead already applies, so a deal always belongs to someone. Without
+  // this, a deal created directly off a lead (e.g. the app/web "new deal" linked
+  // to a lead, which doesn't send owner_id) came out unowned, and every
+  // owner-based report / attribution (Engineer Scorecard, Business Report by
+  // engineer, team rollups) silently dropped it. Falls back to null (unchanged)
+  // when there is no explicit owner and no linked lead owner.
+  let resolvedOwnerId: string | null = payload.owner_id ?? null;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!resolvedOwnerId && typeof payload.lead_id === 'string' && UUID_RE.test(payload.lead_id)) {
+    const { data: leadRow } = await supabaseAdmin.from('crm_leads')
+      .select('owner_id').eq('org_id', org_id).eq('id', payload.lead_id).maybeSingle();
+    const leadOwner = (leadRow as { owner_id?: string | null } | null)?.owner_id;
+    if (typeof leadOwner === 'string' && UUID_RE.test(leadOwner)) resolvedOwnerId = leadOwner;
+  }
+
   const insertRow = {
     org_id,
     client_id: payload.client_id ?? null,
@@ -237,7 +254,7 @@ export async function createDeal(org_id: string, payload: Partial<Deal>, user_id
     currency: payload.currency ?? 'INR',
     expected_close_date: payload.expected_close_date ?? null,
     probability: payload.probability ?? null,
-    owner_id: payload.owner_id ?? null,
+    owner_id: resolvedOwnerId,
     source_id: payload.source_id ?? null,
     next_step: payload.next_step ?? null,
     tags: payload.tags ?? [],
