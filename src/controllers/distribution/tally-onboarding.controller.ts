@@ -20,7 +20,7 @@ import { pinnedCompany } from '../../services/distribution/integrations/enqueue.
 import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
-  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode,
+  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
@@ -329,10 +329,19 @@ export const agentProfile = asyncHandler<Request>(async (req, res) => {
     stock_item_count: Number.isFinite(b.stock_item_count) ? Number(b.stock_item_count) : undefined,
     party_count: Number.isFinite(b.party_count) ? Number(b.party_count) : undefined,
   };
-  await supabaseAdmin.from('distribution_integrations').update({
+  const upd: Record<string, unknown> = {
     tally_profile: profile, tally_profile_at: new Date().toISOString(),
     agent_version: str(b.agent_version, 40) ?? null, last_seen_at: new Date().toISOString(),
-  }).eq('id', integ.id);
+  };
+  // A short company name ("SOLAR SEEDS") that matches exactly one open company in Tally
+  // ("SOLAR SEEDS - (2024 To 2027)") is corrected to Tally's exact name, so vouchers reach it.
+  const configured = (integ.config?.company_name ?? '').trim();
+  const exact = resolveCompanyName(configured, profile.companies);
+  if (configured && exact && exact !== configured) {
+    upd.config = { ...(integ.config ?? {}), company_name: exact };
+    logger.info({ integration_id: integ.id, from: configured, to: exact }, 'tally: company name matched to the open Tally company');
+  }
+  await supabaseAdmin.from('distribution_integrations').update(upd).eq('id', integ.id);
   res.status(200).json({ ok: true });
 });
 
@@ -398,7 +407,7 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
  * dashboard/app can show "Synced to Tally / Cancelled in Tally". Never clobbers the event's
  * own push lifecycle status.
  */
-const REMOTE_PREFIX: Record<string, string> = { 'KIN-ORD-': 'orders', 'KIN-INV-': 'invoices', 'KIN-RET-': 'returns' };
+const REMOTE_PREFIX: Record<string, string> = { 'KIN-ORD-': 'orders', 'KIN-INV-': 'invoices', 'KIN-RET-': 'returns', 'KIN-PAY-': 'payments' };
 export const agentVouchers = asyncHandler<Request>(async (req, res) => {
   const integ = await authAgent(req, res); if (!integ) return;
   const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items.slice(0, MAX_MASTERS_PER_POST) : [];
@@ -429,11 +438,12 @@ export const agentVouchers = asyncHandler<Request>(async (req, res) => {
     if (!(evs ?? []).length) continue;     // not pushed through THIS connection: never touch the row (other companies' connections share the org)
     matched++;
 
-    if (ref_table === 'orders') {
-      await supabaseAdmin.from('orders')
-        .update({ tally_status: tallyStatus, tally_voucher_no: voucherNo, tally_checked_at: now })
-        .eq('id', ref_id).eq('org_id', integ.org_id);
-    }
+    // Write the Tally voucher number and state back onto the document itself. Invoices, returns
+    // and payments gained these columns in migrations/tally_full_sync.sql; an error (column not
+    // there yet) is ignored so the pull still completes for orders.
+    await supabaseAdmin.from(ref_table)
+      .update({ tally_status: tallyStatus, tally_voucher_no: voucherNo, tally_checked_at: now })
+      .eq('id', ref_id).eq('org_id', integ.org_id);
   }
   res.status(200).json({ ok: true, received: rawItems.length, matched });
 });

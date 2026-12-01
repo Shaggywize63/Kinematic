@@ -13,6 +13,9 @@ import {
   listIntegrationEvents,
   getEventXml,
   pushDistributorNow,
+  pushAllMasters,
+  retryFailedEvents,
+  syncLog,
 } from '../../controllers/distribution/integrations.controller';
 import {
   createPairingCode, getHealth, createMissingLedgers, requestMasterPull, requestVoucherPull, listMasters, actOnMasters,
@@ -42,6 +45,10 @@ router.post('/:id/masters/act',       actOnMasters);
 // On-demand push of a single dealer's ledger to Tally (Create or Alter).
 router.post('/:id/push/distributor/:distributorId', pushDistributorNow);
 router.get('/:id/events',             listIntegrationEvents);
+// Send every dealer / product to Tally (masters backfill), retry failed pushes, and the sync log.
+router.post('/:id/push-masters',      pushAllMasters);
+router.post('/:id/retry-failed',      retryFailedEvents);
+router.get('/:id/sync-log',           syncLog);
 // Manual XML download (admin fallback when the bridge agent isn't running).
 router.get('/events/:eventId/xml',    getEventXml);
 

@@ -6,15 +6,35 @@ export const xmlEscape = (s: unknown): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-/** Tally prefers YYYYMMDD date strings (no separators). */
+/** India Standard Time offset: a voucher dated in Kinematic is dated the same day in Tally. */
+const IST_OFFSET_MS = 330 * 60_000;
+
+/** Calendar parts of a timestamp in IST (an invoice issued at 00:30 IST is that day, not the previous UTC day). */
+function istParts(iso: string | Date | null | undefined): { y: number; m: number; d: number } | null {
+  if (!iso) return null;
+  const t = iso instanceof Date ? iso : new Date(iso);
+  if (Number.isNaN(t.getTime())) return null;
+  // A bare date (YYYY-MM-DD) is already a calendar day: keep it as is.
+  if (typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+  }
+  const s = new Date(t.getTime() + IST_OFFSET_MS);
+  return { y: s.getUTCFullYear(), m: s.getUTCMonth() + 1, d: s.getUTCDate() };
+}
+
+/** Tally prefers YYYYMMDD date strings (no separators), in IST. */
 export const tallyDate = (iso: string | Date | null | undefined): string => {
-  if (!iso) return '';
-  const d = iso instanceof Date ? iso : new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}${m}${day}`;
+  const p = istParts(iso);
+  if (!p) return '';
+  return `${p.y}${String(p.m).padStart(2, '0')}${String(p.d).padStart(2, '0')}`;
+};
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** The d-Mon-yyyy form Tally expects in a VOUCHER's DATE attribute (alter / cancel by voucher number). */
+export const tallyAttrDate = (iso: string | Date | null | undefined): string => {
+  const p = istParts(iso);
+  if (!p) return '';
+  return `${p.d}-${MONTHS[p.m - 1]}-${p.y}`;
 };
 
 /** Tally amount format: 2 decimals, no thousand separators. */

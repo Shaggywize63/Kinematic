@@ -72,10 +72,27 @@ export function requiredLedgers(cfg: TallyIntegrationConfig): RequiredLedger[] {
 
 const norm = (s: string) => s.trim().toLowerCase();
 
+/**
+ * The exact Tally company a configured name refers to. Tally adds the financial-year range to the
+ * company name ("SOLAR SEEDS - (2024 To 2027)"), so people type the short name; every voucher sent
+ * to the short name lands nowhere. Returns the open company that equals the name, else the ONE open
+ * company whose name starts with it (case-insensitive), else null (none, or ambiguous).
+ */
+export function resolveCompanyName(wanted: string | null | undefined, open: string[] | null | undefined): string | null {
+  const w = norm(String(wanted ?? ''));
+  const list = (open ?? []).filter(Boolean);
+  if (!w) return null;
+  const exact = list.find(c => norm(c) === w);
+  if (exact) return exact;
+  const prefixed = list.filter(c => norm(c).startsWith(w));
+  return prefixed.length === 1 ? prefixed[0] : null;
+}
+
 export function missingLedgers(cfg: TallyIntegrationConfig, profile: TallyProfile | null): RequiredLedger[] {
   if (!profile?.ledgers) return [];
   const have = new Set(profile.ledgers.map(l => norm(l.name)));
-  return requiredLedgers(cfg).filter(r => !have.has(norm(r.name)));
+  // A blank GST / cess ledger name means the company does not use it (exempt goods only).
+  return requiredLedgers(cfg).filter(r => r.name.trim() !== '' && !have.has(norm(r.name)));
 }
 
 export function computeHealth(opts: {
@@ -132,11 +149,14 @@ export function computeHealth(opts: {
   );
 
   const vt = (profile.voucher_types ?? []).map(norm);
-  const needed = ['sales', 'receipt', 'credit note'].filter(v => !vt.includes(v));
+  const d = defaults(config);
+  const wantedTypes = [d.vt_sales, d.vt_receipt, d.vt_credit_note, ...(config.sync_orders ? [d.vt_sales_order] : [])];
+  const needed = wantedTypes.filter(v => !vt.includes(norm(v)));
   checks.push(
     needed.length === 0
       ? { key: 'voucher_types', label: 'Voucher types available', status: 'ok' }
-      : { key: 'voucher_types', label: 'Voucher types available', status: 'warn', detail: `Not found: ${needed.join(', ')}` },
+      : { key: 'voucher_types', label: 'Voucher types available', status: 'warn',
+          detail: `Not found in Tally: ${needed.join(', ')}. Set your company's voucher type names under Tally ledgers & voucher types${(profile.voucher_types ?? []).length ? ` (Tally has: ${(profile.voucher_types ?? []).slice(0, 30).join(', ')})` : ''}.` },
   );
 
   const ready = checks.every(c => c.status !== 'fail');

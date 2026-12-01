@@ -78,7 +78,7 @@ async function listStockItems(url, company) {
 
 /**
  * Export vouchers for the status fetch-back (two-way order sync). Only vouchers we
- * pushed carry a REMOTEID of the form KIN-ORD-/KIN-INV-/KIN-RET-<uuid>, so the rest
+ * pushed carry a REMOTEID of the form KIN-ORD-/KIN-INV-/KIN-RET-/KIN-PAY-<uuid>, so the rest
  * are filtered out here and never leave the PC. Returns the Tally state (cancelled or
  * present) + voucher number / masterid so the server can reconcile against our events.
  */
@@ -96,7 +96,7 @@ async function listVouchers(url, company) {
       master_id: child(b.inner, 'MASTERID') || b.attrs.REMOTEID || '',
       is_cancelled: cancelled,
     };
-  }).filter(v => /^KIN-(ORD|INV|RET)-/i.test(v.remote_id));
+  }).filter(v => /^KIN-(ORD|INV|RET|PAY)-/i.test(v.remote_id));
 }
 
 function parseAmount(s) {
@@ -118,21 +118,28 @@ function partiesFrom(ledgers, groups) {
 
 /**
  * Parse a Tally import response.
- * `tolerateExisting` is for master pushes (ledgers / stock items / units): Tally reports
- * "already exists" as an error, but for a master that means the goal is met, so it is success
- * (otherwise the job would retry and fail forever).
+ * `tolerateExisting` is for master pushes (ledgers / stock items / units / stock groups): Tally
+ * reports "already exists" as an error, but for a master that means the goal is met, so it is
+ * success. It only counts as success when EVERY error is an "already exists" one, so a real error
+ * on the stock item cannot hide behind an "already exists" on its unit or group.
+ * CANCELLED / DELETED count as done too (a Cancel of a voucher reports nothing under CREATED).
  */
 function parseImportResponse(xml, opts = {}) {
   const tag = n => { const m = new RegExp(`<${n}>([^<]*)</${n}>`, 'i').exec(xml); return m ? m[1].trim() : null; };
-  const created = parseInt(tag('CREATED') || '0', 10);
-  const altered = parseInt(tag('ALTERED') || '0', 10);
-  const errors = parseInt(tag('ERRORS') || '0', 10);
-  const lineError = tag('LINEERROR') || tag('DESC');
+  const num = n => parseInt(tag(n) || '0', 10) || 0;
+  const created = num('CREATED');
+  const altered = num('ALTERED');
+  const done = created + altered + num('CANCELLED') + num('DELETED') + num('COMBINED');
+  const errors = num('ERRORS');
+  const lineErrors = [];
+  const re = /<LINEERROR>([^<]*)<\/LINEERROR>/gi;
+  for (let m = re.exec(xml); m; m = re.exec(xml)) lineErrors.push(m[1].trim());
+  const lineError = lineErrors.find(e => !/already exists/i.test(e)) || lineErrors[0] || tag('DESC');
   const lastVchId = tag('LASTVCHID');
-  const exists = !!(opts.tolerateExisting && lineError && /already exists/i.test(lineError));
-  if (exists && (created + altered > 0 || errors > 0)) return { ok: true, note: lineError };
-  if (errors > 0 || ((created + altered) === 0 && lineError)) return { ok: false, error: lineError || 'Tally rejected the request' };
-  if (created + altered < 1 && !lastVchId) return { ok: false, error: 'Tally accepted the request but created nothing' };
+  const onlyExisting = lineErrors.length > 0 && lineErrors.every(e => /already exists/i.test(e));
+  if (opts.tolerateExisting && onlyExisting && errors <= lineErrors.length) return { ok: true, note: lineErrors[0] };
+  if (errors > 0 || (done === 0 && lineError)) return { ok: false, error: lineError || 'Tally rejected the request' };
+  if (done < 1 && !lastVchId) return { ok: false, error: 'Tally accepted the request but created nothing' };
   return { ok: true, tally_voucher_id: lastVchId || undefined };
 }
 

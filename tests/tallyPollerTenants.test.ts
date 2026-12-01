@@ -28,7 +28,8 @@ describe('Tally enqueue poller visits every tenant', () => {
     });
     supa().setDefault('invoices', (c: any) => { seenDuring.push(current); return { data: [{ id: 'inv-1' }], error: null }; });
     await runOnce();
-    expect(seenDuring).toEqual(['kinematic']);                        // invoices were scanned inside the kinematic project
+    // invoices were scanned only inside the kinematic project (new issues + the cancellation scan)
+    expect(new Set(seenDuring)).toEqual(new Set(['kinematic']));
     const inserts = supa().chainsFor('distribution_integration_events')
       .flatMap((c: any) => c.ops.filter((o: any) => o.method === 'insert').flatMap((o: any) => o.args[0]));
     expect(inserts).toEqual([expect.objectContaining({ integration_id: 'kin-int', org_id: 'org1', kind: 'invoice', ref_id: 'inv-1' })]);
