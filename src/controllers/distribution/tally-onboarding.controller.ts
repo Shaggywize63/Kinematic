@@ -121,9 +121,24 @@ export const requestMasterPull = asyncHandler<AuthRequest>(async (req, res) => {
 });
 
 /** Queue a "pull voucher/order status from Tally" command (the fetch-back half of 2-way order sync). */
+/** True when a connector version (e.g. "0.3.2") is older than `min` ("0.4.0"). Unknown versions are not blocked. */
+export function connectorOlderThan(version: string | null | undefined, min: string): boolean {
+  const parse = (v: string) => v.split('.').map(x => parseInt(x, 10) || 0);
+  if (!version || !/^\d+(\.\d+)*$/.test(version.trim())) return false;
+  const a = parse(version.trim()); const b = parse(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  }
+  return false;
+}
+
 export const requestVoucherPull = asyncHandler<AuthRequest>(async (req, res) => {
   const integ = await loadTallyIntegration(req.user!.org_id, req.params.id, req.user);
   if (!integ) return notFound(res, 'Tally integration not found');
+  // Status pull arrived in connector 0.4.0; an older one answers "Unknown command pull_vouchers".
+  if (connectorOlderThan(integ.agent_version, '0.4.0')) {
+    return badRequest(res, `The connector on the Tally PC is version ${integ.agent_version}; pulling order status needs 0.4.0 or later. Download the latest connector from "Connect / re-connect a Tally PC" and run it on that PC.`);
+  }
   const cmd: Command = { id: crypto.randomUUID(), type: 'pull_vouchers' };
   await queueCommand(integ.id, integ.pending_commands, cmd);
   return ok(res, { queued: true });

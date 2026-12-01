@@ -9,7 +9,7 @@ import {
   generatePairingCode, hashPairingCode, normalisePairingCode, computeHealth, missingLedgers,
   buildCreateLedgersXml, publicApiBase, sanitiseMaster, matchParty, matchStockItem, partyCode,
 } from '../src/services/distribution/integrations/tally.onboarding';
-import { agentPair, agentMasters } from '../src/controllers/distribution/tally-onboarding.controller';
+import { agentPair, agentMasters, connectorOlderThan } from '../src/controllers/distribution/tally-onboarding.controller';
 
 const supa = () => (global as any).__supa;
 const INT = '55555555-5555-4555-8555-555555555555';
@@ -189,5 +189,16 @@ describe('masters', () => {
   it('partyCode is stable and fits the 32-char column', () => {
     expect(partyCode('abc')).toBe(partyCode('abc'));
     expect(partyCode('abc').length).toBeLessThanOrEqual(32);
+  });
+});
+
+describe('connector version gate', () => {
+  it('flags connectors older than the feature needs, never blocks an unknown version', () => {
+    expect(connectorOlderThan('0.3.2', '0.4.0')).toBe(true);
+    expect(connectorOlderThan('0.4.0', '0.4.0')).toBe(false);
+    expect(connectorOlderThan('0.5.0', '0.4.0')).toBe(false);
+    expect(connectorOlderThan('0.10.0', '0.4.0')).toBe(false);
+    expect(connectorOlderThan(null, '0.4.0')).toBe(false);
+    expect(connectorOlderThan('dev', '0.4.0')).toBe(false);
   });
 });
