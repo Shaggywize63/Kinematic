@@ -136,3 +136,16 @@ export const updateScenario = z.object({
   note: z.string().trim().max(2000, 'Too long').nullish(),
   input: scenarioInput.optional(),
 });
+
+// ─────────────────────────── phase 24: the rule radar ───────────────────────────
+// The "say why" rule for not_applicable lives in the service, so the sentence a person reads is the same one the
+// database CHECK enforces.
+export const radarStatus = z.object({
+  status: z.enum(['new', 'acknowledged', 'applied', 'not_applicable']),
+  note: z.string().trim().max(2000, 'Too long').nullish(),
+});
+
+export const radarTask = z.object({
+  /** Omitted means "use the suggested date": two weeks before it bites, or a week out if already in force. */
+  due_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid date').optional(),
+});

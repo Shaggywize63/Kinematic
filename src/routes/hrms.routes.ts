@@ -75,6 +75,7 @@ import paychecksRoutes from './hrmsPaychecks.routes';
 import fieldpayRoutes from './hrmsFieldpay.routes';
 import monitoringRoutes from './hrmsMonitoring.routes';
 import simulateRoutes from './hrmsSimulate.routes';
+import radarRoutes from './hrmsRadar.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -197,6 +198,11 @@ router.use('/monitoring', monitoringRoutes);
 // QUESTION only — every figure is derived on read, so reopening one next quarter asks about the company as it
 // stands then. A hypothetical ceiling travels as a parameter and is never written to the rules tables.
 router.use('/simulate', simulateRoutes);
+
+// ── the rule radar (phase 24): statutory changes and what each does to THIS company's people, computed from its own
+// payroll on read. An item resting on a figure the rules tables hold as a preview value rather than a notification
+// is marked unactionable, left out of the upcoming count, and refused as the basis for a dated compliance task.
+router.use('/radar', radarRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [

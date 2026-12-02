@@ -91,6 +91,7 @@ const UNIQUES: Unique[] = [
   // What-if scenarios (phase 24). The real index is on (org_id, lower(btrim(name))); this registry compares raw
   // values, so a test that relies on case-insensitivity would pass here and fail on the database.
   { table: 'hrms_sim_scenarios', cols: ['org_id', 'name'], name: 'hrms_sim_org_name_uq' },
+  { table: 'hrms_radar_status', cols: ['org_id', 'item_key'], name: 'hrms_radar_org_item_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -259,6 +260,8 @@ const DEFAULTS: Record<string, () => Row> = {
   // Only the QUESTION is stored — there is deliberately no column for any computed figure. See
   // migration_hrms_simulate.sql: the numbers are derived on read, every time.
   hrms_sim_scenarios: () => ({ client_id: null, note: null, created_by: null }),
+  // Only the DECISION is stored; the items and their impact figures are derived on read.
+  hrms_radar_status: () => ({ client_id: null, status: 'new', note: null, decided_by: null, decided_at: null }),
   attendance: () => ({
     zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
     break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,
