@@ -72,6 +72,7 @@ import kioskRoutes from './hrmsKiosk.routes';
 import identityRoutes from './hrmsIdentity.routes';
 import bridgeRoutes from './hrmsBridge.routes';
 import paychecksRoutes from './hrmsPaychecks.routes';
+import fieldpayRoutes from './hrmsFieldpay.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -178,6 +179,10 @@ router.use('/bridge', bridgeRoutes);
 // ── pay-run checks (phase 20): the questions somebody about to freeze a run would want answered. They never change a
 // payslip and never block a run — a finding is a question for a person, with the numbers it rests on.
 router.use('/paychecks', paychecksRoutes);
+
+// ── fieldpay (phase 22): the field rep's monthly incentive — marginal bands on revenue attainment, the SECOND of the
+// three incentive engines, stored with the slab engine's versioning so a rate change never re-prices a past month.
+router.use('/fieldpay', fieldpayRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [

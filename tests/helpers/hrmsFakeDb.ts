@@ -79,6 +79,10 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_kiosk_devices', cols: ['token_hash'], name: 'hrms_kd_token_uq', where: (r) => r.token_hash != null },
   // Pay-run checks (phase 20). One review per finding per run: reviewing again replaces the reason.
   { table: 'hrms_paycheck_reviews', cols: ['run_id', 'finding_id'], name: 'hrms_pcr_run_finding_uq' },
+  // Fieldpay (phase 22). One plan VERSION per day per scope — not one active version, which is what made the slab
+  // plans' first migration destructive. One acknowledgement per person per version.
+  { table: 'hrms_fieldpay_plans', cols: ['org_id', 'client_id', 'effective_from'], name: 'hrms_fieldpay_plans_one_per_day_idx', where: (r) => r.is_active !== false },
+  { table: 'hrms_fieldpay_acks', cols: ['employee_id', 'plan_id'], name: 'hrms_fieldpay_acks_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -227,6 +231,11 @@ const DEFAULTS: Record<string, () => Row> = {
   // derivation never writes to it, which is the whole design.
   hrms_bridge_log: () => ({ at: logTick(), by_name: '', detail: null }),
   hrms_paycheck_reviews: () => ({ state: 'reviewed', by_name: '', at: nowIso(), note: '' }),
+  hrms_fieldpay_plans: () => ({
+    client_id: null, bands: [], min_collection_pct: 0, clawback_window_days: 90, note: '',
+    is_active: true, created_by: null, updated_by: null,
+  }),
+  hrms_fieldpay_acks: () => ({ client_id: null, method: 'typed', acknowledged_by: '', acknowledged_at: nowIso() }),
   attendance: () => ({
     zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
     break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,
@@ -296,7 +305,7 @@ export function createHrmsFakeDb() {
     if (!gone.length) return;
     const ids = new Set(gone.map((g) => g.id));
     if (table === 'hrms_employees') {
-      for (const t of ['hrms_employee_documents', 'hrms_employee_history', 'hrms_attendance', 'hrms_adjustments', 'hrms_roster', 'hrms_leave_balances', 'hrms_benefit_enrolments', 'hrms_benefit_claims', 'hrms_comp_perf', 'hrms_ts_sheets', 'hrms_learn_assignments', 'hrms_learn_certificates', 'hrms_learn_reminders', 'hrms_kiosk_pins', 'hrms_kiosk_punches', 'hrms_kiosk_exceptions']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.employee_id));
+      for (const t of ['hrms_employee_documents', 'hrms_employee_history', 'hrms_attendance', 'hrms_adjustments', 'hrms_roster', 'hrms_leave_balances', 'hrms_benefit_enrolments', 'hrms_benefit_claims', 'hrms_comp_perf', 'hrms_ts_sheets', 'hrms_learn_assignments', 'hrms_learn_certificates', 'hrms_learn_reminders', 'hrms_kiosk_pins', 'hrms_kiosk_punches', 'hrms_kiosk_exceptions', 'hrms_fieldpay_acks']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.employee_id));
       for (const r of tables.hrms_employees ?? []) if (ids.has(r.reporting_to_id)) r.reporting_to_id = null;
       for (const r of tables.hrms_departments ?? []) if (ids.has(r.head_id)) r.head_id = null;
       for (const r of tables.hrms_assets ?? []) if (ids.has(r.holder_id)) r.holder_id = null;                 // holder_id ON DELETE SET NULL
