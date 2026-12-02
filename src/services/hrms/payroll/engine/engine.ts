@@ -49,18 +49,37 @@ export interface Breakup {
   warnings: string[];
 }
 
+/**
+ * Hypothetical statutory ceilings, for the what-if simulator ONLY.
+ *
+ * WHY THIS EXISTS AS A PARAMETER. The browser prototype tested a statutory change by PUSHING a dated row onto the
+ * module-level `PF.ceiling` / `ESI.ceiling` table and splicing it out again in a `finally`. In one browser tab that is
+ * harmless. In this shared Node process it is not: those tables are module globals read by `valueOn(...)` on every
+ * payslip, so while a simulation held its row, a REAL payroll run computing concurrently would have read the
+ * hypothetical ceiling and produced wrong pay. So a hypothetical is passed DOWN as a value and never written to the
+ * rules tables.
+ *
+ * Absent (the normal case, and every existing caller), the engine reads the notified tables exactly as before.
+ */
+export interface Ceilings {
+  pf?: number;
+  esi?: number;
+}
+
 export interface BreakupOptions {
   asOn: ISODate;
   pfMember?: boolean;
   pfOnActual?: boolean;
   overrides?: Record<string, number>;
+  /** See `Ceilings`. Simulation only; a statutory FILE builder never takes one. */
+  ceilings?: Ceilings;
 }
 
 export function buildBreakup(structure: SalaryStructure, annualCtc: number, opts: BreakupOptions): Breakup {
   const warnings: string[] = [];
   const monthlyCtc = annualCtc / 12;
-  const pfCeiling = valueOn(PF.ceiling, opts.asOn);
-  const esiCeiling = valueOn(ESI.ceiling, opts.asOn);
+  const pfCeiling = opts.ceilings?.pf ?? valueOn(PF.ceiling, opts.asOn);
+  const esiCeiling = opts.ceilings?.esi ?? valueOn(ESI.ceiling, opts.asOn);
   const pfMember = opts.pfMember ?? true;
   const comps = structure.components;
   const amount: Record<string, number> = {};
@@ -172,6 +191,8 @@ export interface PayslipInput {
   shiftHours: number;
   month: Month;
   runId: string;
+  /** See `Ceilings`. Simulation only. */
+  ceilings?: Ceilings;
 }
 
 export function computePayslip(inp: PayslipInput): Payslip {
@@ -183,7 +204,7 @@ export function computePayslip(inp: PayslipInput): Payslip {
   const factor = days ? paidDays / days : 1;
   const warnings: string[] = [];
 
-  const breakup = buildBreakup(structure, e.annualCtc ?? 0, { asOn, pfMember: e.pfMember, pfOnActual: e.pfOnActualWage, overrides: e.structureOverrides });
+  const breakup = buildBreakup(structure, e.annualCtc ?? 0, { asOn, pfMember: e.pfMember, pfOnActual: e.pfOnActualWage, overrides: e.structureOverrides, ceilings: inp.ceilings });
   warnings.push(...breakup.warnings.filter((w) => !w.startsWith('Wages are')));
 
   const earnings: PayslipLine[] = [];
@@ -224,7 +245,7 @@ export function computePayslip(inp: PayslipInput): Payslip {
 
   // PF
   const codeWagesPaid = breakup.wageTest.codeWages * factor;
-  const pfCeiling = valueOn(PF.ceiling, asOn);
+  const pfCeiling = inp.ceilings?.pf ?? valueOn(PF.ceiling, asOn);
   const pfWage = e.pfMember ? r0(e.pfOnActualWage ? codeWagesPaid : Math.min(codeWagesPaid, pfCeiling)) : 0;
   const pfCapped = Math.min(pfWage, pfCeiling);
   const employeePf = r0((pfWage * PF.employeeRate) / 100);
@@ -236,7 +257,7 @@ export function computePayslip(inp: PayslipInput): Payslip {
   if (e.pfMember && (!e.uan || e.uanStatus !== 'aadhaar_seeded')) warnings.push('UAN is missing or not Aadhaar-seeded: the ECR row will be blocked.');
 
   // ESI
-  const esiCeiling = valueOn(ESI.ceiling, asOn);
+  const esiCeiling = inp.ceilings?.esi ?? valueOn(ESI.ceiling, asOn);
   const grossForEsi = earnings.filter((l) => l.code !== 'OT').reduce((s, l) => s + l.amount, 0);
   const esiWage = breakup.lines.filter((l) => l.kind === 'earning' && l.esiApplicable).reduce((s, l) => s + (l.prorate ? l.monthly * factor : l.monthly), 0);
   const esiOn = grossForEsi > 0 && grossForEsi <= esiCeiling;
@@ -322,7 +343,7 @@ export function attendanceFor(db: HrmsDb, employeeId: string, month: Month): Att
   return db.attendance.find((a) => a.employeeId === employeeId && a.month === month);
 }
 
-export function computePayRunPayslips(db: HrmsDb, month: Month, entityId: string, runId: string): Payslip[] {
+export function computePayRunPayslips(db: HrmsDb, month: Month, entityId: string, runId: string, ceilings?: Ceilings): Payslip[] {
   const out: Payslip[] = [];
   for (const e of employeesForRun(db, month, entityId)) {
     const structure = db.structures.find((s) => s.id === e.structureId);
@@ -332,7 +353,7 @@ export function computePayRunPayslips(db: HrmsDb, month: Month, entityId: string
     out.push(computePayslip({
       employee: e, structure, location, attendance: attendanceFor(db, e.id, month),
       adjustments: db.adjustments, loans: db.loans,
-      overtimeRule: db.overtimeRules[0], shiftHours: shift?.fullDayHours ?? 8, month, runId,
+      overtimeRule: db.overtimeRules[0], shiftHours: shift?.fullDayHours ?? 8, month, runId, ceilings,
     }));
   }
   return out;

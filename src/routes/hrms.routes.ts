@@ -74,6 +74,9 @@ import bridgeRoutes from './hrmsBridge.routes';
 import paychecksRoutes from './hrmsPaychecks.routes';
 import fieldpayRoutes from './hrmsFieldpay.routes';
 import monitoringRoutes from './hrmsMonitoring.routes';
+import simulateRoutes from './hrmsSimulate.routes';
+import radarRoutes from './hrmsRadar.routes';
+import leaveBridgeRoutes from './hrmsLeaveBridge.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -190,6 +193,24 @@ router.use('/fieldpay', fieldpayRoutes);
 // storage. Status moves only through named acts, each logged; a blocked practice cannot be switched on; nothing in
 // it ranks or scores a person.
 router.use('/monitoring', monitoringRoutes);
+
+// ── what-if scenarios (phase 24): an increment, a hiring plan, a structure change or a hypothetical statutory
+// ceiling, put to the SAME engine real payroll runs on, over this org's own people. Saved scenarios store the
+// QUESTION only — every figure is derived on read, so reopening one next quarter asks about the company as it
+// stands then. A hypothetical ceiling travels as a parameter and is never written to the rules tables.
+router.use('/simulate', simulateRoutes);
+
+// ── the rule radar (phase 24): statutory changes and what each does to THIS company's people, computed from its own
+// payroll on read. An item resting on a figure the rules tables hold as a preview value rather than a notification
+// is marked unactionable, left out of the upcoming count, and refused as the basis for a dated compliance task.
+router.use('/radar', radarRoutes);
+
+// ── leave, unified on HRMS (phase 25): leave existed twice — field force owns the apply/approve FLOW, HRMS owns the
+// ENTITLEMENT that payroll's paid-leave figure rests on, and an approved leave in the app never moved it. Same
+// settlement as the attendance bridge: field force stays the capture surface, HRMS derives, a human accepts. Accept
+// is refused while any field-force leave type has no HRMS entitlement set, because those days are leave nobody has
+// decided the meaning of.
+router.use('/leave-bridge', leaveBridgeRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [

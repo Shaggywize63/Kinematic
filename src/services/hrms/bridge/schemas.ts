@@ -25,3 +25,12 @@ export const acceptAttendance = z.object({
   unaccounted: z.enum(['lop', 'present', 'paid_leave', 'weekly_off', 'leave_out']).optional(),
   note: z.string().trim().max(500, 'Too long').optional(),
 });
+
+// ─────────────────────── phase 25: leave, unified on HRMS ───────────────────────
+// The "say why it counts as nothing" refusal lives in the service, so the sentence a person reads is the same one
+// the database CHECK enforces.
+export const saveLeaveMap = z.object({
+  ffm_leave_type_id: z.string().uuid('Not a valid leave type id'),
+  hrms_leave_type_id: z.string().uuid('Not a valid leave type id').nullish(),
+  excluded_reason: z.string().trim().max(1000, 'Too long').nullish(),
+});
