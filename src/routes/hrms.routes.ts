@@ -69,6 +69,7 @@ import contractRoutes from './hrmsContract.routes';
 import wageRoutes from './hrmsWage.routes';
 import verifyRoutes from './hrmsVerify.routes';
 import kioskRoutes from './hrmsKiosk.routes';
+import identityRoutes from './hrmsIdentity.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -161,6 +162,11 @@ router.use('/verify', verifyRoutes);
 // The PUNCH itself is NOT here: a tablet at a gate cannot be the master admin, so it is a separate
 // device-authenticated route at /api/v1/kiosk (routes/kiosk-public.routes.ts), mounted before the auth gate.
 router.use('/kiosk', kioskRoutes);
+
+// ── the HRMS ↔ field-force identity link: which employee record an app login IS.
+// Nothing is linked automatically — a wrong link shows one person another person's salary — so this SUGGESTS and a
+// human confirms. It is also the path that brings existing logins across as employee records.
+router.use('/identity', identityRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
