@@ -114,6 +114,20 @@ deal's `owner_id`, dated by `actual_close_date` (falling back to `close_date`);
 a won deal with neither is surfaced as `undatedWonDeals` rather than silently
 dropped.
 
+**A plan has VERSIONS, and a version in effect is history.** Because a day's
+figure is derived on read from the version in force on that date, editing live
+rates would re-price days reps were already shown. So a rate change is a NEW
+row with its own `effective_from`; the resolver takes the newest row not in the
+future, and earlier days keep resolving to the row that was in force then. The
+unique index allows one version per (org, client, kind, product, **day**) —
+*not* one active version, which is what the first migration had and what made
+editing destructive. `services/incentive/slabPlanAdmin.service.ts` enforces the
+rest: a future-dated version edits freely, one already in effect is refused
+unless the caller passes `allowRetroactive`, and removing a live version is
+refused outright (add a zero-rate version instead). Admin routes are
+`/api/v1/incentives/plans` behind `requireRole('admin','super_admin')`; the web
+editor is CRM Settings -> Incentive Plans.
+
 ## Build / check
 - `npx tsc --noEmit`.
 
