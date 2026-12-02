@@ -7,6 +7,8 @@
  *                  the top of their landing screen.
  *   - 'home':      the main CRM Home (mission control) — same pin
  *                  mechanism as 'overview', a separate pinned set.
+ *   - 'ffm':       the Field Force analytics grid. The one page a client
+ *                  without the `crm` module can reach (middleware/crmGate.ts).
  *
  * Storage shape (jsonb column `config`):
  * {
@@ -35,9 +37,14 @@ export interface DashboardConfig {
   layouts: { lg?: GridItem[]; md?: GridItem[]; sm?: GridItem[] };
 }
 
-const DEFAULT_CONFIG: DashboardConfig = { widgets: [], layouts: {} };
+/** A stored layout, plus whether this user has ever saved one for the page. */
+export interface DashboardLayoutState extends DashboardConfig { saved: boolean }
 
-export async function getLayout(user_id: string, org_id: string, page: LayoutPage): Promise<DashboardConfig> {
+/**
+ * The layout and whether a row exists for it. `saved: false` means the user has never saved this page
+ * (so a caller may show its own starter layout); `saved: true` with no widgets means they removed them.
+ */
+export async function getLayoutState(user_id: string, org_id: string, page: LayoutPage): Promise<DashboardLayoutState> {
   const { data, error } = await supabaseAdmin
     .from('crm_dashboard_layouts')
     .select('config')
@@ -46,11 +53,20 @@ export async function getLayout(user_id: string, org_id: string, page: LayoutPag
     .eq('page', page)
     .maybeSingle();
   if (error) throw new AppError(500, error.message, 'DB_ERROR');
-  const cfg = (data?.config as DashboardConfig | null) ?? DEFAULT_CONFIG;
+  // A fresh empty config per call, never a shared constant: pinWidget / removeWidget edit what this
+  // returns in place, and a shared default once carried one user's first pin into every other user's
+  // unsaved layout until the process restarted.
+  const cfg = (data?.config as Partial<DashboardConfig> | null) ?? {};
   return {
     widgets: Array.isArray(cfg.widgets) ? cfg.widgets : [],
     layouts: typeof cfg.layouts === 'object' && cfg.layouts ? cfg.layouts : {},
+    saved: !!data,
   };
+}
+
+export async function getLayout(user_id: string, org_id: string, page: LayoutPage): Promise<DashboardConfig> {
+  const { widgets, layouts } = await getLayoutState(user_id, org_id, page);
+  return { widgets, layouts };
 }
 
 export async function saveLayout(

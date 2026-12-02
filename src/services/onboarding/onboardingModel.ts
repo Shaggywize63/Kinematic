@@ -23,7 +23,8 @@
  * Onboarding configures a client by calling the product's ordinary routes, so a step shown for a module
  * the client does not hold would end in "Module not enabled for your account" at the build. The gates:
  *
- *   /crm/*          requireModule('crm')         leads step, and the dashboard tiles (layouts live under /crm)
+ *   /crm/*          requireModule('crm')         leads step, and the lead-management dashboard tiles
+ *   /crm/dashboard-layouts/ffm   `crm` or `analytics`   the field-force dashboard tiles (middleware/crmGate.ts)
  *   /activities     requireModule('activities')  activities step, and the forms that hang off an activity
  *   /users          requireModule('users')       team step
  *   /expenses       requireModule('field_expenses')
@@ -43,6 +44,8 @@ export interface OnboardingModules {
   activities: boolean;
   /** `users`: the client's admin may add people, so the team step can do what it offers. */
   users: boolean;
+  /** `analytics`: the Field Force analytics page, whose tile layout this module can save without `crm`. */
+  analytics: boolean;
 }
 
 export interface ModuleRow { module_id?: string | null; package?: string | null }
@@ -64,8 +67,16 @@ export function modulesFromRows(rows: ModuleRow[] | null | undefined): Onboardin
     forms: ids.has('form_builder'),
     activities: ids.has('activities'),
     users: ids.has('users'),
+    analytics: ids.has('analytics'),
   };
 }
+
+/**
+ * Whether this client can be offered field-force dashboard tiles. They are pinned through
+ * /crm/dashboard-layouts/ffm, which admits `crm` or `analytics`; the dashboard's `planJobs` applies the
+ * same rule before it plans a pin, so the two must change together.
+ */
+export const canPinFieldTiles = (m: OnboardingModules): boolean => m.field_force && (m.lead_management || m.analytics);
 
 // ── Steps ────────────────────────────────────────────────────────────────────
 
@@ -74,7 +85,7 @@ export const STEP_IDS = [
 ] as const;
 export type StepId = typeof STEP_IDS[number];
 
-/** The steps this client is walked through, in order. Team, business and insights are for everyone. */
+/** The steps this client is walked through, in order. Only welcome, business, build and done are for everyone. */
 export function stepsFor(m: OnboardingModules): StepId[] {
   const activities = m.field_force && m.activities;
   const steps: Array<StepId | false> = [
@@ -88,9 +99,10 @@ export function stepsFor(m: OnboardingModules): StepId[] {
     m.field_force ? 'field' : false,
     m.supply_chain ? 'supply' : false,
     m.expenses ? 'expenses' : false,
-    // Dashboard tiles are saved through /crm/dashboard-layouts, field-force tiles included, so without
-    // the crm module there is nothing this step could actually arrange.
-    m.lead_management ? 'insights' : false,
+    // Dashboard tiles are saved through /crm/dashboard-layouts. Lead-management tiles need `crm`; the
+    // field-force ones can also be saved by a client who holds `analytics`. With neither there is
+    // nothing this step could actually arrange.
+    m.lead_management || canPinFieldTiles(m) ? 'insights' : false,
     'build',
     'done',
   ];

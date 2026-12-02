@@ -9,7 +9,7 @@ import express, { Request, Response, NextFunction, Router } from 'express';
 import multer from 'multer';
 import { z, ZodError } from 'zod';
 import { requireAuth, requireRole, MASTER_ADMIN_EMAIL, isTenantAdmin } from '../middleware/auth';
-import { requireModule } from '../middleware/rbac';
+import { requireCrmPackage } from '../middleware/crmGate';
 import * as rbac from '../middleware/rbac';
 // Replay protection for the CRM creates the mobile offline queue re-sends: the
 // Android/iOS write-queue attaches an Idempotency-Key per queued mutation, so a
@@ -159,7 +159,10 @@ const router: Router = express.Router();
 // the tenant from the payload's phone_number_id — see
 // routes/crm/whatsapp-webhook-public.routes.ts.
 
-router.use(requireAuth, requireModule('crm'));
+// `crm` for everything here, except the Field Force analytics layout (`/dashboard-layouts/ffm`), which a
+// client holding `analytics` may also reach — see middleware/crmGate.ts. The envelope wrapper and the
+// demo middleware below run after this gate for both.
+router.use(requireAuth, requireCrmPackage());
 
 router.use((_req, res, next) => {
   const originalJson = res.json.bind(res);
@@ -7136,6 +7139,14 @@ layouts.get('/:page', wrap(async (req, res) => {
   }
   const uid = userId(req);
   if (!uid) throw new AppError(400, 'No user context on request', 'NO_USER');
+  // The field-force page seeds a starter grid for someone who has never saved a layout, so it has to
+  // tell "no row yet" from "a saved layout with every widget removed"; both read as `widgets: []`.
+  // Only `ffm` carries the flag: the other pages' bodies are also decoded by the mobile apps and stay
+  // exactly as they were.
+  if (page === 'ffm') {
+    res.json(await dashboardLayoutSvc.getLayoutState(uid, orgId(req), page));
+    return;
+  }
   res.json(await dashboardLayoutSvc.getLayout(uid, orgId(req), page));
 }));
 layouts.put('/:page', wrap(async (req, res) => {
