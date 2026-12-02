@@ -69,6 +69,8 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_contract_decisions', cols: ['org_id', 'contractor_id', 'month'], name: 'hrms_cd_contractor_month_uq' },
   // Wage access (phase 17). One policy per org; requests have no unique of their own (the monthly limit is a count).
   { table: 'hrms_wage_policy', cols: ['org_id'], name: 'hrms_wp_org_uq' },
+  // Verified onboarding (phase 18). One row per step per case: the six steps are created with the case.
+  { table: 'hrms_verify_steps', cols: ['case_id', 'step'], name: 'hrms_vs_case_step_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -184,6 +186,20 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_wage_requests: () => ({
     fee: 0, status: 'pending', note: null, decided_by: null, decided_on: null, reason: null, loan_id: null, recover_in: null,
   }),
+  // Verified onboarding (phase 18). Note what is NOT here: no column for a full Aadhaar number, and the three sealed
+  // columns default to null rather than to an empty payload, so "nothing on file" and "sealed blank" cannot be confused.
+  hrms_verify_cases: () => ({
+    employee_id: null, role: '', aadhaar_last4: null, pan_enc: null, bank_enc: null, uan_enc: null,
+    degree: '', institution: '', grad_year: '', employer_name: '', employer_from: null, employer_to: null, employer_email: '',
+    bank_name: null, uan_status: null, cleared_by: null, cleared_on: null, wrote_to_employee: false,
+  }),
+  hrms_verify_steps: () => ({
+    status: 'not_started', evidence: null, provider: 'simulation', provider_ref: null, ran_at: null, ran_by: null, runs: 0,
+    consent_at: null, compare_label: null, compare_ours: null, compare_theirs: null,
+    accepted_by: null, accepted_on: null, accepted_reason: null, correction_note: null, correction_by: null, correction_on: null,
+  }),
+  hrms_verify_consents: () => ({ accepted_at: logTick(), method: 'typed' }),
+  hrms_verify_log: () => ({ at: logTick(), by_name: '', detail: null, case_id: null }),
 };
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
@@ -255,6 +271,10 @@ export function createHrmsFakeDb() {
     }
     if (table === 'hrms_pay_runs') for (const t of ['hrms_payslips', 'hrms_pay_run_audit']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.run_id));
     if (table === 'hrms_assets') tables.hrms_asset_events = (tables.hrms_asset_events ?? []).filter((r) => !ids.has(r.asset_id)); // asset_id ON DELETE CASCADE
+    if (table === 'hrms_verify_cases') {
+      for (const t of ['hrms_verify_steps', 'hrms_verify_consents']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.case_id)); // case_id ON DELETE CASCADE
+      for (const r of tables.hrms_verify_log ?? []) if (ids.has(r.case_id)) r.case_id = null;                  // the log line SURVIVES the case
+    }
   };
 
   const exec = (q: Query): { data: any; error: any; count?: number | null } => {

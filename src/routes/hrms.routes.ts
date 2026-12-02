@@ -67,6 +67,7 @@ import performanceRoutes from './hrmsPerformance.routes';
 import planningRoutes from './hrmsPlanning.routes';
 import contractRoutes from './hrmsContract.routes';
 import wageRoutes from './hrmsWage.routes';
+import verifyRoutes from './hrmsVerify.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -149,6 +150,11 @@ router.use('/contract', contractRoutes);
 
 // ── wage access: the policy, the requests, the advance an approval creates (phase 17) ─
 router.use('/wage', wageRoutes);
+
+// ── verified onboarding: the pre-joining checks, their consents and the clearance (phase 18).
+// The RECORD is real; the external checks are SIMULATED and every response says so. See
+// services/hrms/verify/provider.ts for the seam a verification vendor drops into.
+router.use('/verify', verifyRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
