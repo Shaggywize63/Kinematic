@@ -69,6 +69,25 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_contract_decisions', cols: ['org_id', 'contractor_id', 'month'], name: 'hrms_cd_contractor_month_uq' },
   // Wage access (phase 17). One policy per org; requests have no unique of their own (the monthly limit is a count).
   { table: 'hrms_wage_policy', cols: ['org_id'], name: 'hrms_wp_org_uq' },
+  // Verified onboarding (phase 18). One row per step per case: the six steps are created with the case.
+  { table: 'hrms_verify_steps', cols: ['case_id', 'step'], name: 'hrms_vs_case_step_uq' },
+  // Site kiosk (phase 19). One rules row per org, one PIN per employee, one exception per dedupe key, and a device
+  // token that must identify exactly one tablet.
+  { table: 'hrms_kiosk_rules', cols: ['org_id'], name: 'hrms_kr_org_uq' },
+  { table: 'hrms_kiosk_pins', cols: ['org_id', 'employee_id'], name: 'hrms_kp_emp_uq' },
+  { table: 'hrms_kiosk_exceptions', cols: ['org_id', 'key'], name: 'hrms_ke_org_key_uq' },
+  { table: 'hrms_kiosk_devices', cols: ['token_hash'], name: 'hrms_kd_token_uq', where: (r) => r.token_hash != null },
+  // Pay-run checks (phase 20). One review per finding per run: reviewing again replaces the reason.
+  { table: 'hrms_paycheck_reviews', cols: ['run_id', 'finding_id'], name: 'hrms_pcr_run_finding_uq' },
+  // Fieldpay (phase 22). One plan VERSION per day per scope — not one active version, which is what made the slab
+  // plans' first migration destructive. One acknowledgement per person per version.
+  { table: 'hrms_fieldpay_plans', cols: ['org_id', 'client_id', 'effective_from'], name: 'hrms_fieldpay_plans_one_per_day_idx', where: (r) => r.is_active !== false },
+  { table: 'hrms_fieldpay_acks', cols: ['employee_id', 'plan_id'], name: 'hrms_fieldpay_acks_uq' },
+  // The monitoring ledger (phase 23). One practice per key per org, so a practice keeps its identity across renames.
+  // NOTE WHAT THIS REGISTRY CANNOT MODEL: the real table also carries a TRIGGER refusing blocked -> on. A unique
+  // index registry has no notion of the row's previous value, so that rule is covered here through the service's own
+  // refusal, and the trigger itself was proved against the live database.
+  { table: 'hrms_monitoring_practices', cols: ['org_id', 'practice_key'], name: 'hrms_mp_org_key_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -184,7 +203,63 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_wage_requests: () => ({
     fee: 0, status: 'pending', note: null, decided_by: null, decided_on: null, reason: null, loan_id: null, recover_in: null,
   }),
+  // Verified onboarding (phase 18). Note what is NOT here: no column for a full Aadhaar number, and the three sealed
+  // columns default to null rather than to an empty payload, so "nothing on file" and "sealed blank" cannot be confused.
+  hrms_verify_cases: () => ({
+    employee_id: null, role: '', aadhaar_last4: null, pan_enc: null, bank_enc: null, uan_enc: null,
+    degree: '', institution: '', grad_year: '', employer_name: '', employer_from: null, employer_to: null, employer_email: '',
+    bank_name: null, uan_status: null, cleared_by: null, cleared_on: null, wrote_to_employee: false,
+  }),
+  hrms_verify_steps: () => ({
+    status: 'not_started', evidence: null, provider: 'simulation', provider_ref: null, ran_at: null, ran_by: null, runs: 0,
+    consent_at: null, compare_label: null, compare_ours: null, compare_theirs: null,
+    accepted_by: null, accepted_on: null, accepted_reason: null, correction_note: null, correction_by: null, correction_on: null,
+  }),
+  hrms_verify_consents: () => ({ accepted_at: logTick(), method: 'typed' }),
+  hrms_verify_log: () => ({ at: logTick(), by_name: '', detail: null, case_id: null }),
+  // Site kiosk (phase 19). Note what is NOT here: no column for a PIN or a device token in clear — only the hashed
+  // `pin_hash` / `token_hash`, and no biometric column of any kind.
+  hrms_kiosk_rules: () => ({
+    duplicate_window_min: 2, max_pin_tries: 3, lockout_min: 15, early_window_min: 60, late_window_min: 120, retention_days: 30,
+  }),
+  hrms_kiosk_devices: () => ({
+    status: 'active', location_id: null, token_hash: null, token_hint: null, token_issued_at: null,
+    token_issued_by: null, last_seen_at: null, revoked_at: null, revoked_by: null,
+  }),
+  hrms_kiosk_pins: () => ({ set_by: '', set_at: nowIso(), must_change: false, tries: 0, locked_until: null, last_used_at: null }),
+  hrms_kiosk_punches: () => ({
+    device_id: null, at: nowIso(), flags: [], source: 'kiosk', shift_date: null, late_by: null, note: null, by_name: null,
+  }),
+  hrms_kiosk_exceptions: () => ({ status: 'open', punch_id: null, resolved_by: null, resolved_on: null, resolution: null }),
+  hrms_kiosk_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  // The HRMS ↔ field-force bridge (phase 21). `attendance` is the LIVE field-force table, read-only here: the
+  // derivation never writes to it, which is the whole design.
+  hrms_bridge_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_paycheck_reviews: () => ({ state: 'reviewed', by_name: '', at: nowIso(), note: '' }),
+  hrms_fieldpay_plans: () => ({
+    client_id: null, bands: [], min_collection_pct: 0, clawback_window_days: 90, note: '',
+    is_active: true, created_by: null, updated_by: null,
+  }),
+  hrms_fieldpay_acks: () => ({ client_id: null, method: 'typed', acknowledged_by: '', acknowledged_at: nowIso() }),
+  // The monitoring ledger (phase 23). No score, no rating, no ordering of people — there is nothing here that could
+  // rank somebody, which is the promise the generated notice makes.
+  hrms_monitoring_practices: () => ({
+    client_id: null, coverage: { kind: 'all_staff', label: 'Everyone' }, purpose: '', visible_to: [], status: 'off',
+    legal_basis: 'employment', consent_purpose: null, retention_days: 0, retention_reason: null, retention_rule_id: null,
+    reviewer: null, reviewed_on: null, blocked_reason: null,
+    turned_on_by: null, turned_on_at: null, turned_off_by: null, turned_off_at: null,
+  }),
+  hrms_monitoring_log: () => ({
+    at: logTick(), by_name: '', practice_id: null, practice_name: '', from_status: null, to_status: null,
+    purpose: null, retention_days: null, reviewer: null, detail: null,
+  }),
+  attendance: () => ({
+    zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
+    break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,
+  }),
 };
+
+const nowIso = () => new Date().toISOString();
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
 let logClock = Date.now();
@@ -247,7 +322,7 @@ export function createHrmsFakeDb() {
     if (!gone.length) return;
     const ids = new Set(gone.map((g) => g.id));
     if (table === 'hrms_employees') {
-      for (const t of ['hrms_employee_documents', 'hrms_employee_history', 'hrms_attendance', 'hrms_adjustments', 'hrms_roster', 'hrms_leave_balances', 'hrms_benefit_enrolments', 'hrms_benefit_claims', 'hrms_comp_perf', 'hrms_ts_sheets', 'hrms_learn_assignments', 'hrms_learn_certificates', 'hrms_learn_reminders']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.employee_id));
+      for (const t of ['hrms_employee_documents', 'hrms_employee_history', 'hrms_attendance', 'hrms_adjustments', 'hrms_roster', 'hrms_leave_balances', 'hrms_benefit_enrolments', 'hrms_benefit_claims', 'hrms_comp_perf', 'hrms_ts_sheets', 'hrms_learn_assignments', 'hrms_learn_certificates', 'hrms_learn_reminders', 'hrms_kiosk_pins', 'hrms_kiosk_punches', 'hrms_kiosk_exceptions', 'hrms_fieldpay_acks']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.employee_id));
       for (const r of tables.hrms_employees ?? []) if (ids.has(r.reporting_to_id)) r.reporting_to_id = null;
       for (const r of tables.hrms_departments ?? []) if (ids.has(r.head_id)) r.head_id = null;
       for (const r of tables.hrms_assets ?? []) if (ids.has(r.holder_id)) r.holder_id = null;                 // holder_id ON DELETE SET NULL
@@ -255,6 +330,21 @@ export function createHrmsFakeDb() {
     }
     if (table === 'hrms_pay_runs') for (const t of ['hrms_payslips', 'hrms_pay_run_audit']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.run_id));
     if (table === 'hrms_assets') tables.hrms_asset_events = (tables.hrms_asset_events ?? []).filter((r) => !ids.has(r.asset_id)); // asset_id ON DELETE CASCADE
+    if (table === 'hrms_kiosk_devices') {
+      for (const r of tables.hrms_kiosk_punches ?? []) if (ids.has(r.device_id)) r.device_id = null;  // device_id ON DELETE SET NULL
+    }
+    if (table === 'hrms_kiosk_punches') {
+      for (const r of tables.hrms_kiosk_exceptions ?? []) if (ids.has(r.punch_id)) r.punch_id = null; // punch_id ON DELETE SET NULL
+    }
+    if (table === 'hrms_verify_cases') {
+      for (const t of ['hrms_verify_steps', 'hrms_verify_consents']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.case_id)); // case_id ON DELETE CASCADE
+      for (const r of tables.hrms_verify_log ?? []) if (ids.has(r.case_id)) r.case_id = null;                  // the log line SURVIVES the case
+    }
+    if (table === 'hrms_monitoring_practices') {
+      // practice_id ON DELETE SET NULL: removing a practice from the register must not erase the record that it was
+      // once switched on, so the log line stays, with the key and the name it had.
+      for (const r of tables.hrms_monitoring_log ?? []) if (ids.has(r.practice_id)) r.practice_id = null;
+    }
   };
 
   const exec = (q: Query): { data: any; error: any; count?: number | null } => {

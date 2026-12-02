@@ -67,6 +67,13 @@ import performanceRoutes from './hrmsPerformance.routes';
 import planningRoutes from './hrmsPlanning.routes';
 import contractRoutes from './hrmsContract.routes';
 import wageRoutes from './hrmsWage.routes';
+import verifyRoutes from './hrmsVerify.routes';
+import kioskRoutes from './hrmsKiosk.routes';
+import identityRoutes from './hrmsIdentity.routes';
+import bridgeRoutes from './hrmsBridge.routes';
+import paychecksRoutes from './hrmsPaychecks.routes';
+import fieldpayRoutes from './hrmsFieldpay.routes';
+import monitoringRoutes from './hrmsMonitoring.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -149,6 +156,40 @@ router.use('/contract', contractRoutes);
 
 // ── wage access: the policy, the requests, the advance an approval creates (phase 17) ─
 router.use('/wage', wageRoutes);
+
+// ── verified onboarding: the pre-joining checks, their consents and the clearance (phase 18).
+// The RECORD is real; the external checks are SIMULATED and every response says so. See
+// services/hrms/verify/provider.ts for the seam a verification vendor drops into.
+router.use('/verify', verifyRoutes);
+
+// ── site kiosk: devices, PINs, the gate board, exceptions and corrections (phase 19).
+// The PUNCH itself is NOT here: a tablet at a gate cannot be the master admin, so it is a separate
+// device-authenticated route at /api/v1/kiosk (routes/kiosk-public.routes.ts), mounted before the auth gate.
+router.use('/kiosk', kioskRoutes);
+
+// ── the HRMS ↔ field-force identity link: which employee record an app login IS.
+// Nothing is linked automatically — a wrong link shows one person another person's salary — so this SUGGESTS and a
+// human confirms. It is also the path that brings existing logins across as employee records.
+router.use('/identity', identityRoutes);
+
+// ── the HRMS ↔ field-force attendance bridge (phase 21): field force stays the capture surface, HRMS DERIVES the
+// monthly figures payroll pays on, and a human accepts them. A working day nobody recorded is not evidence of
+// absence, so the derivation refuses to guess and the accept step makes someone decide.
+router.use('/bridge', bridgeRoutes);
+
+// ── pay-run checks (phase 20): the questions somebody about to freeze a run would want answered. They never change a
+// payslip and never block a run — a finding is a question for a person, with the numbers it rests on.
+router.use('/paychecks', paychecksRoutes);
+
+// ── fieldpay (phase 22): the field rep's monthly incentive — marginal bands on revenue attainment, the SECOND of the
+// three incentive engines, stored with the slab engine's versioning so a rate change never re-prices a past month.
+router.use('/fieldpay', fieldpayRoutes);
+
+// ── the monitoring ledger (phase 23): what the company does to watch how work is done, on what basis, for how long,
+// visible to whom. The record an employee is entitled to read, so it belongs here rather than in a browser's local
+// storage. Status moves only through named acts, each logged; a blocked practice cannot be switched on; nothing in
+// it ranks or scores a person.
+router.use('/monitoring', monitoringRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
