@@ -29,6 +29,7 @@ describe('embedded pending migrations', () => {
     'migration_support_tickets_attachments.sql',
     'migration_crm_form_lead_capture.sql',
     'migration_client_onboarding.sql',
+    'migration_indiamart_provider.sql',
   ];
 
   it('embeds exactly the expected migrations in apply order', () => {

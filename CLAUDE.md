@@ -104,6 +104,12 @@ total, and `eligible_scopes` (against the user's org-role `data_scope`) decides
 which tier earns — that is how "referral is an ASM benefit, not the Operation
 Head's" is configured rather than compiled in.
 
+The two SKUs are separate modules and must not be confused: the unit-slab one
+is **`crm_incentives`** (package `crm`) and the distribution one is
+**`distribution_incentives`** (package `distribution`). `/api/v1/incentives` is
+mounted behind `requireModule('crm_incentives')`, so a client without the SKU
+gets a 403 rather than an empty plan — the entitlement is the single switch.
+
 Plans are rows in `incentive_slab_plans` (see `migrations/`), per client, so a
 tenant's numbers are never in code. Figures are **derived from won deals on
 read** (`services/incentive/salesIncentive.service.ts`), which is what makes

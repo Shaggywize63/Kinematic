@@ -29,6 +29,7 @@ import {
   buildAuthUrl as buildMetaAuthUrl,
   isConfigured as metaConfigured,
 } from '../services/integrations/metaOAuth.service';
+import { runIndiamartPull } from '../services/crm/integrations/indiamartPull.service';
 import { AppError } from '../utils';
 import { demoIntegrationsMiddleware } from '../utils/demoCrm';
 import { currentProjectKey } from '../lib/projects';
@@ -150,5 +151,29 @@ router.patch('/:id',          integrationsGate, updateIntegration);
 router.delete('/:id',         integrationsGate, deleteIntegration);
 router.get('/:id/events',     integrationsGate, listIntegrationEvents);
 router.post('/:id/test',      integrationsGate, testIntegration);
+
+// Pull an IndiaMART integration on demand ("Sync now"), instead of waiting for
+// the 5-minute scheduler. Also the way an admin backfills right after pasting a
+// freshly generated Pull API Key.
+//
+// NOTE: this lives in the routes file rather than the controller on purpose —
+// indiamartPull.service imports the controller's processInboundLeads, so a
+// controller → service import here would close an import cycle.
+//
+// `force` skips the 5-minute floor. It is deliberately NOT the default: more
+// than 5 hits in a minute makes IndiaMART block the customer's key for 15
+// minutes, so a user leaning on the button must not be able to cause that.
+router.post('/:id/sync', integrationsGate, wrap(async (req, res) => {
+  const u = reqUser(req);
+  const { supabaseAdmin } = await import('../lib/supabase');
+  const { data } = await supabaseAdmin.from('crm_lead_source_integrations')
+    .select('id, provider').eq('id', req.params.id).eq('org_id', u.org_id).maybeSingle();
+  if (!data) throw new AppError(404, 'Integration not found', 'NOT_FOUND');
+  if ((data as { provider: string }).provider !== 'indiamart') {
+    throw new AppError(400, 'Manual sync is only available for IndiaMART integrations', 'NOT_SUPPORTED');
+  }
+  const result = await runIndiamartPull({ integrationId: req.params.id, force: req.body?.force === true });
+  res.json({ success: true, data: result });
+}));
 
 export default router;

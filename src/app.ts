@@ -631,7 +631,10 @@ app.use(`${V1}/users`,         requireAuth, requireModule('users'), usersRoutes)
 app.use(`${V1}/zones`,         requireAuth, enforceCityScope, zonesRoutes);
 app.use('/api/v1/candidates',  requireAuth, candidatesRouter);
 app.use(`${V1}/roles`,         requireAuth, rolesRoutes);
-app.use(`${V1}/incentives`,    requireAuth, incentiveRoutes);
+// Daily unit-slab incentive. Module-gated like every other SKU: a client
+// without `crm_incentives` gets a 403 rather than an empty plan, so the
+// entitlement is the single switch for the feature on web and in the apps.
+app.use(`${V1}/incentives`,    requireAuth, requireModule('crm_incentives'), incentiveRoutes);
 app.use('/api/v1/ai',          requireAuth, aiRouter);
 app.use(`${V1}/activity-mappings`, requireAuth, activityMappingRoutes);
 app.use(`${V1}/clients`,           requireAuth, clientRoutes);

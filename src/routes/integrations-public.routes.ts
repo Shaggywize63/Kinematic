@@ -54,6 +54,16 @@ router.get('/webhook/:provider/:id', withIntegrationProject, webhookLimit, verif
 //   :id is the integration uuid.
 router.post('/webhook/:provider/:id', withIntegrationProject, webhookLimit, inboundWebhook);
 
+// Same handler, secret as a trailing PATH segment instead of `?key=`.
+//   /api/v1/integrations/webhook/indiamart/<integration-id>/<webhook-secret>
+// IndiaMART's Push API URL-formation guidance is path-shaped ("Attach
+// Identifier ... https://abc.com/indiamart/{Identifier}") and some of the
+// CRM-platform entries in their dropdown drop query strings, so a `?key=`-only
+// URL cannot be relied on there. Providers read it via req.params.key — see
+// indiamartProvider.verifyWebhook. Declared AFTER the 2-segment route so the
+// existing public URLs keep matching exactly as before.
+router.post('/webhook/:provider/:id/:key', withIntegrationProject, webhookLimit, inboundWebhook);
+
 // Dedicated inbound-email relay: POST /api/v1/integrations/inbound-email/relay.
 // No :id in the path (the Lambda only knows the alias address, not which
 // integration owns it) so withIntegrationProject doesn't apply here — the
