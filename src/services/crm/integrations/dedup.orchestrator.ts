@@ -181,9 +181,10 @@ export interface FindOrCreateResult {
 }
 
 // Names a form or bot stamps when the person gave none ("Inquiry" from the
-// website forms, "WhatsApp lead" from the KINI WhatsApp bot). A real name on a
+// website forms, "WhatsApp lead" from the KINI WhatsApp bot, "IndiaMART Buyer"
+// which IndiaMART's API substitutes when a buyer sent no name). A real name on a
 // later touch replaces them; any other existing name is kept.
-const PLACEHOLDER_NAMES = new Set(['inquiry', 'whatsapp lead']);
+const PLACEHOLDER_NAMES = new Set(['inquiry', 'whatsapp lead', 'indiamart buyer']);
 const FILLABLE = ['email', 'phone', 'company', 'title', 'industry', 'country', 'city', 'state'] as const;
 const MAX_NOTES = 4000;
 
