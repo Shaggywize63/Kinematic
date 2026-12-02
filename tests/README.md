@@ -27,6 +27,7 @@ placeholder Supabase env vars (the app asserts them at boot) before any import.
 | `crmAnalyticsReportsPlus.test.ts` | Service | The extra data points added to the EXISTING reports (Team Performance, Lead Tracker, Win/Loss, Sales Cycle, Forecast, Lead Source ROI, Team Daily) while their original fields keep their values. |
 | `crmAnalyticsPlusHelpers.test.ts` | Unit | Window resolution (date-only `to` includes the whole day), validators, median / percentile, bucketing, call-outcome rules. |
 | `crmReportDigestsPlus.test.ts` | Service | The plus reports are available as scheduled email digests. |
+| `ffmLayoutGate.test.ts` | HTTP (real router + real package gate) | The one /crm path a client without `crm` may reach: the Field Force analytics layout (`/crm/dashboard-layouts/ffm`, admitted on `crm` **or** `analytics`). Load / save / pin / remove for an analytics-only client, the `saved` flag ("never saved" vs "every widget removed"), 403 on every other layout page and /crm route however the path is spelled, and that a `crm` client (strict and not) is decided exactly as `requireModule('crm')` decides. |
 | `app.e2e.test.ts` | HTTP E2E | The real Express app via supertest through the full middleware stack (`requireAuth` → `requireModule('crm')` → success-envelope wrapper → demo fixtures), authenticated with the demo-token bypass. Verifies auth gating, routing, the `{ success, data }` envelope + pagination, and read/write semantics. |
 
 ## How the Supabase seam is mocked

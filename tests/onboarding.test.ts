@@ -16,7 +16,7 @@ jest.mock('../src/lib/supabase', () => {
 jest.mock('../src/services/crm/ai/aiClient', () => ({ complete: jest.fn() }));
 
 import {
-  modulesFromRows, stepsFor, mergeAnswers, sanitiseLeadDraft, sanitiseFormsDraft, gradeStages, slugKey,
+  modulesFromRows, stepsFor, canPinFieldTiles, mergeAnswers, sanitiseLeadDraft, sanitiseFormsDraft, gradeStages, slugKey,
   leadTemplate, formsTemplate, businessProfileText, ACTIVITY_IDS, INDUSTRY_IDS, DRAFT_FIELD_TYPES, DRAFT_QTYPES,
   MAX_DRAFT_FIELDS, MAX_FORM_QUESTIONS, JOB_ID,
 } from '../src/services/onboarding/onboardingModel';
@@ -91,7 +91,7 @@ describe('which questions a client is asked', () => {
     expect(subOnly).not.toContain('leads');
     expect(subOnly).not.toContain('insights');
 
-    // The commonest live shape: field force without CRM. Activities, forms and attendance, but no tiles.
+    // Field force without CRM and without the analytics page: activities, forms and attendance, but no tiles.
     const fieldOnly = stepsFor(modulesFromRows([USERS, mod('attendance', 'field_force'), mod('activities', 'field_force'), mod('form_builder', 'field_force')]));
     expect(fieldOnly).toEqual(['welcome', 'team', 'business', 'activities', 'forms', 'field', 'build', 'done']);
 
@@ -101,6 +101,33 @@ describe('which questions a client is asked', () => {
 
     // No `users` module: the admin cannot add people, so they are not asked for a list.
     expect(stepsFor(modulesFromRows([mod('crm', 'crm')]))).not.toContain('team');
+  });
+
+  // The field-force tiles are pinned through /crm/dashboard-layouts/ffm, which admits `crm` OR `analytics`.
+  it('offers dashboard tiles to a field-force client who holds analytics, with or without crm', () => {
+    // The commonest live shape: field force with the analytics page, and no crm.
+    const field = modulesFromRows([USERS, mod('attendance', 'field_force'), mod('activities', 'field_force'), mod('form_builder', 'field_force'), mod('analytics', 'field_force')]);
+    expect(field).toMatchObject({ field_force: true, analytics: true, lead_management: false });
+    expect(canPinFieldTiles(field)).toBe(true);
+    // Tiles are asked about; a lead form still is not.
+    expect(stepsFor(field)).toEqual(['welcome', 'team', 'business', 'activities', 'forms', 'field', 'insights', 'build', 'done']);
+
+    // No analytics and no crm: the ffm layout would refuse, so nothing is offered.
+    const noPage = modulesFromRows([USERS, mod('attendance', 'field_force'), mod('activities', 'field_force')]);
+    expect(canPinFieldTiles(noPage)).toBe(false);
+    expect(stepsFor(noPage)).not.toContain('insights');
+
+    // crm decides it on its own, as it always has: with a field force the field tiles can be pinned,
+    // and without one the step is still asked, for the lead-management tiles.
+    expect(canPinFieldTiles(modulesFromRows([USERS, mod('crm', 'crm'), mod('attendance', 'field_force')]))).toBe(true);
+    const leadsOnly = modulesFromRows([USERS, mod('crm', 'crm')]);
+    expect(canPinFieldTiles(leadsOnly)).toBe(false);
+    expect(stepsFor(leadsOnly)).toContain('insights');
+
+    // Expenses alone is not a field force (see below), so an expenses-only client is not offered field tiles.
+    expect(stepsFor(modulesFromRows([USERS, mod('field_expenses', 'field_force')]))).not.toContain('insights');
+    // A grant list that cannot be read has no analytics either.
+    expect(modulesFromRows(null)).toMatchObject({ analytics: false });
   });
 
   it('treats expense management as its own product, though it sits in the field-force package', () => {

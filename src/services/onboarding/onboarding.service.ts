@@ -64,7 +64,7 @@ export interface OnboardingState {
 }
 
 const db = (): SupabaseClient => supabaseAdmin as unknown as SupabaseClient;
-const NO_MODULES: OnboardingModules = { field_force: false, lead_management: false, supply_chain: false, expenses: false, forms: false, activities: false, users: false };
+const NO_MODULES: OnboardingModules = { field_force: false, lead_management: false, supply_chain: false, expenses: false, forms: false, activities: false, users: false, analytics: false };
 
 /** The table not being there yet is a normal state, not a failure — see the file comment. */
 const tableMissing = (e: { code?: string; message?: string } | null | undefined): boolean =>
