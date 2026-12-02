@@ -180,7 +180,11 @@ async function writeLog(s: HrmsScope, row: Row, i: LogInput): Promise<void> {
     practice_id: row.id ?? null,
     practice_key: str(row.practice_key),
     practice_name: str(row.name),
-    at: new Date().toISOString(),
+    // `at` is DELIBERATELY NOT SET: the column defaults to now() on the database, so the trail is stamped by the
+    // server's clock rather than by whichever API process happened to serve the request — and two acts a moment
+    // apart stay in the order they happened, which `at DESC` then reads back faithfully. Every other HRMS activity
+    // log (kiosk, bridge, verify, …) omits it for the same reason; passing one here made two rows written in the
+    // same millisecond tie, so the trail could read back in the wrong order.
     by_name: s.actor,
     action: i.action,
     from_status: i.from ?? null,
