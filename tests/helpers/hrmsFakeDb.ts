@@ -83,6 +83,11 @@ const UNIQUES: Unique[] = [
   // plans' first migration destructive. One acknowledgement per person per version.
   { table: 'hrms_fieldpay_plans', cols: ['org_id', 'client_id', 'effective_from'], name: 'hrms_fieldpay_plans_one_per_day_idx', where: (r) => r.is_active !== false },
   { table: 'hrms_fieldpay_acks', cols: ['employee_id', 'plan_id'], name: 'hrms_fieldpay_acks_uq' },
+  // The monitoring ledger (phase 23). One practice per key per org, so a practice keeps its identity across renames.
+  // NOTE WHAT THIS REGISTRY CANNOT MODEL: the real table also carries a TRIGGER refusing blocked -> on. A unique
+  // index registry has no notion of the row's previous value, so that rule is covered here through the service's own
+  // refusal, and the trigger itself was proved against the live database.
+  { table: 'hrms_monitoring_practices', cols: ['org_id', 'practice_key'], name: 'hrms_mp_org_key_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -236,6 +241,18 @@ const DEFAULTS: Record<string, () => Row> = {
     is_active: true, created_by: null, updated_by: null,
   }),
   hrms_fieldpay_acks: () => ({ client_id: null, method: 'typed', acknowledged_by: '', acknowledged_at: nowIso() }),
+  // The monitoring ledger (phase 23). No score, no rating, no ordering of people — there is nothing here that could
+  // rank somebody, which is the promise the generated notice makes.
+  hrms_monitoring_practices: () => ({
+    client_id: null, coverage: { kind: 'all_staff', label: 'Everyone' }, purpose: '', visible_to: [], status: 'off',
+    legal_basis: 'employment', consent_purpose: null, retention_days: 0, retention_reason: null, retention_rule_id: null,
+    reviewer: null, reviewed_on: null, blocked_reason: null,
+    turned_on_by: null, turned_on_at: null, turned_off_by: null, turned_off_at: null,
+  }),
+  hrms_monitoring_log: () => ({
+    at: logTick(), by_name: '', practice_id: null, practice_name: '', from_status: null, to_status: null,
+    purpose: null, retention_days: null, reviewer: null, detail: null,
+  }),
   attendance: () => ({
     zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
     break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,
@@ -322,6 +339,11 @@ export function createHrmsFakeDb() {
     if (table === 'hrms_verify_cases') {
       for (const t of ['hrms_verify_steps', 'hrms_verify_consents']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.case_id)); // case_id ON DELETE CASCADE
       for (const r of tables.hrms_verify_log ?? []) if (ids.has(r.case_id)) r.case_id = null;                  // the log line SURVIVES the case
+    }
+    if (table === 'hrms_monitoring_practices') {
+      // practice_id ON DELETE SET NULL: removing a practice from the register must not erase the record that it was
+      // once switched on, so the log line stays, with the key and the name it had.
+      for (const r of tables.hrms_monitoring_log ?? []) if (ids.has(r.practice_id)) r.practice_id = null;
     }
   };
 

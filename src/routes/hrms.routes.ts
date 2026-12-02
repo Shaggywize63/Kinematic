@@ -73,6 +73,7 @@ import identityRoutes from './hrmsIdentity.routes';
 import bridgeRoutes from './hrmsBridge.routes';
 import paychecksRoutes from './hrmsPaychecks.routes';
 import fieldpayRoutes from './hrmsFieldpay.routes';
+import monitoringRoutes from './hrmsMonitoring.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -183,6 +184,12 @@ router.use('/paychecks', paychecksRoutes);
 // ── fieldpay (phase 22): the field rep's monthly incentive — marginal bands on revenue attainment, the SECOND of the
 // three incentive engines, stored with the slab engine's versioning so a rate change never re-prices a past month.
 router.use('/fieldpay', fieldpayRoutes);
+
+// ── the monitoring ledger (phase 23): what the company does to watch how work is done, on what basis, for how long,
+// visible to whom. The record an employee is entitled to read, so it belongs here rather than in a browser's local
+// storage. Status moves only through named acts, each logged; a blocked practice cannot be switched on; nothing in
+// it ranks or scores a person.
+router.use('/monitoring', monitoringRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
