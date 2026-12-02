@@ -92,6 +92,7 @@ const UNIQUES: Unique[] = [
   // values, so a test that relies on case-insensitivity would pass here and fail on the database.
   { table: 'hrms_sim_scenarios', cols: ['org_id', 'name'], name: 'hrms_sim_org_name_uq' },
   { table: 'hrms_radar_status', cols: ['org_id', 'item_key'], name: 'hrms_radar_org_item_uq' },
+  { table: 'hrms_leave_type_map', cols: ['org_id', 'ffm_leave_type_id'], name: 'hrms_ltm_org_ffm_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -262,6 +263,9 @@ const DEFAULTS: Record<string, () => Row> = {
   hrms_sim_scenarios: () => ({ client_id: null, note: null, created_by: null }),
   // Only the DECISION is stored; the items and their impact figures are derived on read.
   hrms_radar_status: () => ({ client_id: null, status: 'new', note: null, decided_by: null, decided_at: null }),
+  // Leave bridge (phase 25). A NULL hrms_leave_type_id with a reason is the decision "counts as nothing".
+  hrms_leave_type_map: () => ({ client_id: null, hrms_leave_type_id: null, excluded_reason: null, mapped_by: null, mapped_at: new Date().toISOString() }),
+  hrms_leave_bridge_log: () => ({ client_id: null, at: logTick(), by_name: '', employee_id: null, year: null, detail: null }),
   attendance: () => ({
     zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
     break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,
