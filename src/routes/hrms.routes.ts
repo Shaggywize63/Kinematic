@@ -74,6 +74,7 @@ import bridgeRoutes from './hrmsBridge.routes';
 import paychecksRoutes from './hrmsPaychecks.routes';
 import fieldpayRoutes from './hrmsFieldpay.routes';
 import monitoringRoutes from './hrmsMonitoring.routes';
+import simulateRoutes from './hrmsSimulate.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -190,6 +191,12 @@ router.use('/fieldpay', fieldpayRoutes);
 // storage. Status moves only through named acts, each logged; a blocked practice cannot be switched on; nothing in
 // it ranks or scores a person.
 router.use('/monitoring', monitoringRoutes);
+
+// ── what-if scenarios (phase 24): an increment, a hiring plan, a structure change or a hypothetical statutory
+// ceiling, put to the SAME engine real payroll runs on, over this org's own people. Saved scenarios store the
+// QUESTION only — every figure is derived on read, so reopening one next quarter asks about the company as it
+// stands then. A hypothetical ceiling travels as a parameter and is never written to the rules tables.
+router.use('/simulate', simulateRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [

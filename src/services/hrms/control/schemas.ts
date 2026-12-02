@@ -73,3 +73,66 @@ export const reviewPractice = z.object({
   reviewer: z.string().max(200, 'Too long').optional(),
   note: z.string().trim().max(2000, 'Too long').nullish(),
 });
+
+// ─────────────────────────── phase 24: what-if scenarios ───────────────────────────
+//
+// zod checks the SHAPE only. Everything that needs to know the company — does this location exist, is anybody in
+// this department, does this structure set basic as a percentage of CTC — is the engine's `validateInput`, whose
+// field → sentence map the route returns in the 400 body. Duplicating those sentences here would let the two drift
+// and give a person two different reasons for the same refusal.
+
+const MONTH = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month');
+
+const incrementInput = z.object({
+  type: z.literal('increment'),
+  percent: z.number(),
+  scope: z.enum(['all', 'department', 'location', 'grade']),
+  // 'all' carries no target; the engine ignores it.
+  scopeValue: z.string().trim().max(200).default(''),
+  fromMonth: MONTH,
+});
+
+const hiringInput = z.object({
+  type: z.literal('hiring'),
+  count: z.number(),
+  designationId: UUID,
+  annualCtc: z.number(),
+  locationId: UUID,
+  structureId: UUID,
+  fromMonth: MONTH,
+});
+
+const structureInput = z.object({
+  type: z.literal('structure'),
+  structureId: UUID,
+  basicPct: z.number(),
+  pfOnActual: z.boolean().default(false),
+  fromMonth: MONTH,
+});
+
+const statutoryInput = z.object({
+  type: z.literal('statutory'),
+  rule: z.enum(['pf_ceiling', 'esi_ceiling']),
+  value: z.number(),
+  fromMonth: MONTH,
+});
+
+export const scenarioInput = z.discriminatedUnion('type', [incrementInput, hiringInput, structureInput, statutoryInput]);
+
+export const runScenarioBody = z.object({
+  input: scenarioInput,
+  /** Only used for the downloadable summary's heading. */
+  name: z.string().trim().max(120).optional(),
+});
+
+export const saveScenario = z.object({
+  name: z.string().trim().min(1, 'Name it').max(120, 'Too long'),
+  note: z.string().trim().max(2000, 'Too long').nullish(),
+  input: scenarioInput,
+});
+
+export const updateScenario = z.object({
+  name: z.string().trim().min(1, 'Name it').max(120, 'Too long').optional(),
+  note: z.string().trim().max(2000, 'Too long').nullish(),
+  input: scenarioInput.optional(),
+});
