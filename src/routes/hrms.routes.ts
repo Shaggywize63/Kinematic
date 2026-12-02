@@ -70,6 +70,7 @@ import wageRoutes from './hrmsWage.routes';
 import verifyRoutes from './hrmsVerify.routes';
 import kioskRoutes from './hrmsKiosk.routes';
 import identityRoutes from './hrmsIdentity.routes';
+import bridgeRoutes from './hrmsBridge.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -167,6 +168,11 @@ router.use('/kiosk', kioskRoutes);
 // Nothing is linked automatically — a wrong link shows one person another person's salary — so this SUGGESTS and a
 // human confirms. It is also the path that brings existing logins across as employee records.
 router.use('/identity', identityRoutes);
+
+// ── the HRMS ↔ field-force attendance bridge (phase 21): field force stays the capture surface, HRMS DERIVES the
+// monthly figures payroll pays on, and a human accepts them. A working day nobody recorded is not evidence of
+// absence, so the derivation refuses to guess and the accept step makes someone decide.
+router.use('/bridge', bridgeRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [

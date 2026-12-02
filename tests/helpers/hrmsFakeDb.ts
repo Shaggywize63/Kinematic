@@ -221,6 +221,13 @@ const DEFAULTS: Record<string, () => Row> = {
   }),
   hrms_kiosk_exceptions: () => ({ status: 'open', punch_id: null, resolved_by: null, resolved_on: null, resolution: null }),
   hrms_kiosk_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  // The HRMS ↔ field-force bridge (phase 21). `attendance` is the LIVE field-force table, read-only here: the
+  // derivation never writes to it, which is the whole design.
+  hrms_bridge_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  attendance: () => ({
+    zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
+    break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,
+  }),
 };
 
 const nowIso = () => new Date().toISOString();
