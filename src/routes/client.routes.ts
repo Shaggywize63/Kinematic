@@ -39,7 +39,12 @@ router.post('/:id/seat-charges/apply', requireAuth, requireRole('admin', 'super_
 router.post('/:id/seat-charges/bill-current', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.billCurrentClientSeats);
 // Admins per client: list, add (created in the client's own org / project), switch on or off.
 router.get('/:id/admins', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.getClientAdmins);
+// Registered BEFORE /:id/admins/:userId so "candidates" is not read as a user id (Express matches in
+// declaration order, and a literal path must win over a parameter that would swallow it).
+router.get('/:id/admins/candidates', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.getClientAdminCandidates);
+router.post('/:id/admins/from-user', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.addClientAdminFromUser);
 router.post('/:id/admins', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.addClientAdmin);
+router.post('/:id/admins/:userId/demote', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.demoteClientAdminRole);
 router.patch('/:id/admins/:userId', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.updateClientAdmin);
 
 router.get('/:id/documents', requireAuth, requireRole('admin', 'super_admin'), clientCtrl.getClientDocuments);

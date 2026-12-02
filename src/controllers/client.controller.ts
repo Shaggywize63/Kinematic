@@ -21,7 +21,11 @@ import {
 } from '../services/clientEmails.service';
 import { currentMonth as kiniMonth } from '../services/crm/ai/kiniQuota.service';
 import { invalidateAuthCache } from '../middleware/auth';
-import { parseNewClientAdmin, listClientAdmins, createClientAdmin, setClientAdminActive, moveClientAdminIntoClientOrg, type ClientAdminTarget } from '../services/clientAdmins.service';
+import {
+  parseNewClientAdmin, listClientAdmins, createClientAdmin, setClientAdminActive, moveClientAdminIntoClientOrg,
+  listAdminCandidates, promoteUserToClientAdmin, demoteClientAdmin,
+  type ClientAdminTarget,
+} from '../services/clientAdmins.service';
 import * as clientDocsSvc from '../services/clientDocuments.service';
 
 // Org-per-client is now the universal onboarding model: EVERY new client gets
@@ -1462,6 +1466,39 @@ export const getClientAdmins = asyncHandler(async (req: AuthRequest, res: Respon
     countActiveUsers(target.admin, target.orgId),
   ]);
   ok(res, { admins, project: target.project, seats: { allocated, active } });
+});
+
+/** GET /api/v1/clients/:id/admins/candidates?q= — existing logins that could be made an admin. */
+export const getClientAdminCandidates = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const found = await clientAdminTarget(req, res);
+  if (!found) return;
+  const q = Array.isArray(req.query.q) ? String(req.query.q[0]) : (req.query.q as string | undefined);
+  ok(res, { candidates: await listAdminCandidates(found.target, q), project: found.target.project });
+});
+
+/**
+ * POST /api/v1/clients/:id/admins/from-user — body { user_id }. Promotes a login the client already
+ * has, instead of creating a second one for the same person.
+ */
+export const addClientAdminFromUser = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const userId = String((req.body ?? {}).user_id ?? '');
+  if (!userId) { badRequest(res, 'Pick the person to make an admin (send user_id).'); return; }
+  const found = await clientAdminTarget(req, res);
+  if (!found) return;
+  const admin = await promoteUserToClientAdmin(found.target, userId, found.client.email);
+  // Their role changed, so the cached session must not keep serving the old one.
+  invalidateAuthCache((u) => u?.id === admin.id);
+  ok(res, admin);
+});
+
+/** POST /api/v1/clients/:id/admins/:userId/demote — body { role }. Keeps the login, drops the admin role. */
+export const demoteClientAdminRole = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const role = String((req.body ?? {}).role ?? '');
+  const found = await clientAdminTarget(req, res);
+  if (!found) return;
+  const result = await demoteClientAdmin(found.target, req.params.userId, role, req.user!.id, found.client.email);
+  invalidateAuthCache((u) => u?.id === result.id);
+  ok(res, result);
 });
 
 /** POST /api/v1/clients/:id/admins — body { name, email, mobile?, password }. */
