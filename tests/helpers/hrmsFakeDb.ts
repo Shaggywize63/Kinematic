@@ -77,6 +77,8 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_kiosk_pins', cols: ['org_id', 'employee_id'], name: 'hrms_kp_emp_uq' },
   { table: 'hrms_kiosk_exceptions', cols: ['org_id', 'key'], name: 'hrms_ke_org_key_uq' },
   { table: 'hrms_kiosk_devices', cols: ['token_hash'], name: 'hrms_kd_token_uq', where: (r) => r.token_hash != null },
+  // Pay-run checks (phase 20). One review per finding per run: reviewing again replaces the reason.
+  { table: 'hrms_paycheck_reviews', cols: ['run_id', 'finding_id'], name: 'hrms_pcr_run_finding_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -224,6 +226,7 @@ const DEFAULTS: Record<string, () => Row> = {
   // The HRMS ↔ field-force bridge (phase 21). `attendance` is the LIVE field-force table, read-only here: the
   // derivation never writes to it, which is the whole design.
   hrms_bridge_log: () => ({ at: logTick(), by_name: '', detail: null }),
+  hrms_paycheck_reviews: () => ({ state: 'reviewed', by_name: '', at: nowIso(), note: '' }),
   attendance: () => ({
     zone_id: null, activity_id: null, checkin_at: null, checkout_at: null, working_minutes: null,
     break_minutes: 0, total_hours: null, is_regularised: false, leave_request_id: null, notes: null,

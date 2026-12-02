@@ -71,6 +71,7 @@ import verifyRoutes from './hrmsVerify.routes';
 import kioskRoutes from './hrmsKiosk.routes';
 import identityRoutes from './hrmsIdentity.routes';
 import bridgeRoutes from './hrmsBridge.routes';
+import paychecksRoutes from './hrmsPaychecks.routes';
 import * as payrollSettings from '../services/hrms/payroll/settings.service';
 import { payrollSettingsBody } from '../services/hrms/payroll/schemas';
 
@@ -173,6 +174,10 @@ router.use('/identity', identityRoutes);
 // monthly figures payroll pays on, and a human accepts them. A working day nobody recorded is not evidence of
 // absence, so the derivation refuses to guess and the accept step makes someone decide.
 router.use('/bridge', bridgeRoutes);
+
+// ── pay-run checks (phase 20): the questions somebody about to freeze a run would want answered. They never change a
+// payslip and never block a run — a finding is a question for a person, with the numbers it rests on.
+router.use('/paychecks', paychecksRoutes);
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [
