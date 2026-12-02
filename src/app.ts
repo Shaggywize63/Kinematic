@@ -61,6 +61,7 @@ import integrationsPublicRoutes  from './routes/integrations-public.routes';
 import distIntegrationsRoutes    from './routes/distribution/integrations.routes';
 import tallyAgentPublicRoutes    from './routes/tally-agent-public.routes';
 import capturePublicRoutes       from './routes/distribution/capture-public.routes';
+import kioskPublicRoutes        from './routes/kiosk-public.routes';
 import distCaptureAdminRoutes    from './routes/distribution/capture-admin.routes';
 import kiniPublicRoutes          from './routes/kini-public.routes';
 import supportPublicRoutes       from './routes/support-public.routes';
@@ -466,6 +467,17 @@ app.use(`${V1}/integrations/tally`, tallyAgentPublicRoutes);
 // it, then reuses the consumer-registration pipeline (tertiary sale + CRM lead).
 // Per-IP rate-limited in the router. Mounted BEFORE the requireAuth catch-all.
 app.use(`${V1}/distribution/capture`, capturePublicRoutes);
+
+// ── Site-kiosk punch (NO user JWT) ───────────────────────────────────
+// A shared tablet at a factory gate cannot sign in as the master admin. It
+// authenticates with a per-device token in X-Kiosk-Token (32 random bytes,
+// stored only as a SHA-256 hash) and the worker's own four-digit PIN (stored
+// only as a salted scrypt hash). The token also carries the tenant and the
+// site, so no header can punch into another company's attendance; the time and
+// the verdict are the server's, never the tablet's. Per-IP rate-limited in the
+// router, with a per-person lockout in the database. Mounted BEFORE the
+// requireAuth catch-all.
+app.use(`${V1}/kiosk`, kioskPublicRoutes);
 
 // ── Public KINI website-chatbot ingestion (NO user JWT) ──────────────
 // The marketing website's kini-chat.php proxy POSTs each conversation

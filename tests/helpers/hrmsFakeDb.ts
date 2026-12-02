@@ -71,6 +71,12 @@ const UNIQUES: Unique[] = [
   { table: 'hrms_wage_policy', cols: ['org_id'], name: 'hrms_wp_org_uq' },
   // Verified onboarding (phase 18). One row per step per case: the six steps are created with the case.
   { table: 'hrms_verify_steps', cols: ['case_id', 'step'], name: 'hrms_vs_case_step_uq' },
+  // Site kiosk (phase 19). One rules row per org, one PIN per employee, one exception per dedupe key, and a device
+  // token that must identify exactly one tablet.
+  { table: 'hrms_kiosk_rules', cols: ['org_id'], name: 'hrms_kr_org_uq' },
+  { table: 'hrms_kiosk_pins', cols: ['org_id', 'employee_id'], name: 'hrms_kp_emp_uq' },
+  { table: 'hrms_kiosk_exceptions', cols: ['org_id', 'key'], name: 'hrms_ke_org_key_uq' },
+  { table: 'hrms_kiosk_devices', cols: ['token_hash'], name: 'hrms_kd_token_uq', where: (r) => r.token_hash != null },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'seq'], name: 'hrms_learn_cert_org_seq_uq' },
   { table: 'hrms_learn_certificates', cols: ['org_id', 'number'], name: 'hrms_learn_cert_org_number_uq' },
   { table: 'hrms_learn_certificates', cols: ['assignment_id'], name: 'hrms_learn_cert_assignment_uq' },
@@ -200,7 +206,24 @@ const DEFAULTS: Record<string, () => Row> = {
   }),
   hrms_verify_consents: () => ({ accepted_at: logTick(), method: 'typed' }),
   hrms_verify_log: () => ({ at: logTick(), by_name: '', detail: null, case_id: null }),
+  // Site kiosk (phase 19). Note what is NOT here: no column for a PIN or a device token in clear — only the hashed
+  // `pin_hash` / `token_hash`, and no biometric column of any kind.
+  hrms_kiosk_rules: () => ({
+    duplicate_window_min: 2, max_pin_tries: 3, lockout_min: 15, early_window_min: 60, late_window_min: 120, retention_days: 30,
+  }),
+  hrms_kiosk_devices: () => ({
+    status: 'active', location_id: null, token_hash: null, token_hint: null, token_issued_at: null,
+    token_issued_by: null, last_seen_at: null, revoked_at: null, revoked_by: null,
+  }),
+  hrms_kiosk_pins: () => ({ set_by: '', set_at: nowIso(), must_change: false, tries: 0, locked_until: null, last_used_at: null }),
+  hrms_kiosk_punches: () => ({
+    device_id: null, at: nowIso(), flags: [], source: 'kiosk', shift_date: null, late_by: null, note: null, by_name: null,
+  }),
+  hrms_kiosk_exceptions: () => ({ status: 'open', punch_id: null, resolved_by: null, resolved_on: null, resolution: null }),
+  hrms_kiosk_log: () => ({ at: logTick(), by_name: '', detail: null }),
 };
+
+const nowIso = () => new Date().toISOString();
 
 // A strictly-increasing clock for the recruitment activity log (see hrms_recruitment_log above).
 let logClock = Date.now();
@@ -263,7 +286,7 @@ export function createHrmsFakeDb() {
     if (!gone.length) return;
     const ids = new Set(gone.map((g) => g.id));
     if (table === 'hrms_employees') {
-      for (const t of ['hrms_employee_documents', 'hrms_employee_history', 'hrms_attendance', 'hrms_adjustments', 'hrms_roster', 'hrms_leave_balances', 'hrms_benefit_enrolments', 'hrms_benefit_claims', 'hrms_comp_perf', 'hrms_ts_sheets', 'hrms_learn_assignments', 'hrms_learn_certificates', 'hrms_learn_reminders']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.employee_id));
+      for (const t of ['hrms_employee_documents', 'hrms_employee_history', 'hrms_attendance', 'hrms_adjustments', 'hrms_roster', 'hrms_leave_balances', 'hrms_benefit_enrolments', 'hrms_benefit_claims', 'hrms_comp_perf', 'hrms_ts_sheets', 'hrms_learn_assignments', 'hrms_learn_certificates', 'hrms_learn_reminders', 'hrms_kiosk_pins', 'hrms_kiosk_punches', 'hrms_kiosk_exceptions']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.employee_id));
       for (const r of tables.hrms_employees ?? []) if (ids.has(r.reporting_to_id)) r.reporting_to_id = null;
       for (const r of tables.hrms_departments ?? []) if (ids.has(r.head_id)) r.head_id = null;
       for (const r of tables.hrms_assets ?? []) if (ids.has(r.holder_id)) r.holder_id = null;                 // holder_id ON DELETE SET NULL
@@ -271,6 +294,12 @@ export function createHrmsFakeDb() {
     }
     if (table === 'hrms_pay_runs') for (const t of ['hrms_payslips', 'hrms_pay_run_audit']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.run_id));
     if (table === 'hrms_assets') tables.hrms_asset_events = (tables.hrms_asset_events ?? []).filter((r) => !ids.has(r.asset_id)); // asset_id ON DELETE CASCADE
+    if (table === 'hrms_kiosk_devices') {
+      for (const r of tables.hrms_kiosk_punches ?? []) if (ids.has(r.device_id)) r.device_id = null;  // device_id ON DELETE SET NULL
+    }
+    if (table === 'hrms_kiosk_punches') {
+      for (const r of tables.hrms_kiosk_exceptions ?? []) if (ids.has(r.punch_id)) r.punch_id = null; // punch_id ON DELETE SET NULL
+    }
     if (table === 'hrms_verify_cases') {
       for (const t of ['hrms_verify_steps', 'hrms_verify_consents']) tables[t] = (tables[t] ?? []).filter((r) => !ids.has(r.case_id)); // case_id ON DELETE CASCADE
       for (const r of tables.hrms_verify_log ?? []) if (ids.has(r.case_id)) r.case_id = null;                  // the log line SURVIVES the case
