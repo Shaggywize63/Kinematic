@@ -127,6 +127,7 @@ import crmRoutes               from './routes/crm.routes';
 import financeRoutes           from './routes/finance.routes';
 import financePublicRoutes     from './routes/finance-public.routes';
 import hrmsRoutes              from './routes/hrms.routes';
+import hrmsSelfRoutes          from './routes/hrmsSelf.routes';
 import whatsappWebhookPublicRoutes from './routes/crm/whatsapp-webhook-public.routes';
 import oauthRoutes             from './routes/oauth.routes';
 import { authorizationServerMetadata } from './controllers/oauth.controller';
@@ -760,6 +761,17 @@ app.use(`${V1}/crm`, requireAuth, crmRoutes);
 app.use(`${V1}/finance`, requireAuth, financeRoutes);
 // HRMS (organisation + people): master admin only, never while impersonating. Gate lives in the router (requireHrmsAccess).
 app.use(`${V1}/hrms`, requireAuth, hrmsRoutes);
+
+// ── HRMS self-service: what a person may see about THEMSELVES ────────
+// Deliberately NOT under /hrms, which is master-admin only (hrmsAccess) because
+// it holds PANs, bank accounts and salaries for the whole company. A field rep
+// is not an admin and must never be made one to see their own payslip, so this
+// is a separate mount behind requireAuth alone, with its own tighter rule: the
+// person is resolved from the TOKEN through the identity link, never from a
+// parameter, so there is no id anywhere here that could read a colleague's pay.
+// PAN and bank come back masked even to their owner, and only a frozen or paid
+// payslip is visible. This is the surface the iOS and Android apps consume.
+app.use(`${V1}/my/hrms`, requireAuth, hrmsSelfRoutes);
 
 // ── KINI agentic v2 (flag-gated; legacy /crm/ai/chat untouched) ─────────────
 // Per-tenant rollout is controlled by org_settings(key='kini_agentic_v2'),
