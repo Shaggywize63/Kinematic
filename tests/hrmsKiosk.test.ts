@@ -67,6 +67,23 @@ const refused = (res: request.Response, status: number, code: string, error?: st
 };
 const serialised = (v: unknown) => JSON.stringify(v);
 
+/**
+ * Serialise WITHOUT the random-hex values — hashes, tokens and uuids.
+ *
+ * Use this, not `serialised`, when asserting that a short secret like a four-digit PIN is not stored. The old
+ * assertion checked the whole blob, which includes `pin_hash`: a 32-hex salt plus a 64-hex digest. Hex digits
+ * include 0-9, so any given four-digit PIN turns up inside that 96-character string by pure coincidence about
+ * once in 714 runs (measured) — and it duly did, failing CI on main with a hash that happened to read
+ * `...9faf160` + `8341` + `305fd...`. That failure said nothing about whether the PIN was stored; the test was
+ * simply asking a question it could not ask that way. Random uuids carry the same hazard, more rarely.
+ *
+ * What still guarantees the real property: the `pin_hash` format regex, `pinMatches` proving the hash verifies the
+ * right PIN and rejects a wrong one, and this check over every OTHER field. A long secret (a device token) has no
+ * meaningful coincidence rate, so those assertions keep using `serialised`.
+ */
+const withoutRandomHex = (v: unknown) =>
+  JSON.stringify(v, (k, val) => ((k === 'pin_hash' || k === 'token_hash' || k === 'token' || /(^|_)id$/.test(k)) ? undefined : val));
+
 // ── a shift built around the moment the suite runs, so lateness is deterministic ──
 const NOW = istNow();
 /** A time-of-day `offset` minutes from now, wrapping midnight. */
@@ -177,12 +194,15 @@ describe('PINs', () => {
     expect(res).toMatchObject({ employee_id: BELA(), set: true, locked: false, tries: 0 });
     const row = pinRow(BELA())!;
     expect(String(row.pin_hash)).toMatch(/^s1:[0-9a-f]{32}:[0-9a-f]{64}$/);
-    expect(serialised(row)).not.toContain('8341');
+    // Every field except the hash itself — see `withoutRandomHex`. The hash is covered by the regex above and by
+    // pinMatches below, which is what actually proves it is a hash of this PIN and not the PIN.
+    expect(withoutRandomHex(row)).not.toContain('8341');
     expect(pinMatches(String(row.pin_hash), '8341')).toBe(true);
     expect(pinMatches(String(row.pin_hash), '8342')).toBe(false);
 
     const boot = ok(await api().get(`${P}/bootstrap`));
-    expect(serialised(boot)).not.toContain('8341');
+    expect(withoutRandomHex(boot)).not.toContain('8341');
+    // The hash is a long string, so this one has no coincidence rate worth worrying about.
     expect(serialised(boot)).not.toContain(String(row.pin_hash));
     expect(boot.pins[0]).toMatchObject({ employee_id: BELA(), set: true });
     expect(boot.pins[0].pin_hash).toBeUndefined();
@@ -593,7 +613,8 @@ describe('honesty, scoping and the admin gate', () => {
     expect(actions).toContain('Device token rotated');
     expect(actions).toContain('Device revoked');
     expect(actions).toContain('PIN set');
-    // The log says what happened without ever carrying the secret.
-    expect(serialised(log)).not.toContain('8341');
+    // The log says what happened without ever carrying the secret. Hashes and ids stripped first — see
+    // `withoutRandomHex`; a four-digit PIN appears inside random hex by coincidence often enough to matter.
+    expect(withoutRandomHex(log)).not.toContain('8341');
   });
 });
