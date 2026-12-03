@@ -32,8 +32,14 @@ Everything runs in AWS account `023620758744`, region `ap-south-1`, ECS cluster 
 - The backend reaches them via env `KINEMATIC_SUPABASE_URL` (Kinematic) and `SUPABASE_URL` (Tata).
 - Postgres is RDS `kinematic-mumbai-test` (Postgres 17, **database `kinematic`** for the Kinematic tenant,
   master user `kinematic_admin` with an AWS-managed secret `rds!db-…`). It is named "test" but is the live
-  Kinematic database. The Tata tenant's database location has not been verified here — check the
-  `kinematic-supabase-tata` task definition's `DATABASE_URL` secret reference before touching it.
+  Kinematic database. **The Tata tenant is database `tata` on the SAME instance** (verified 3 Dec 2026), and its
+  tables are owned by `kinematic_admin` too — so DDL on either tenant uses the one `rds!db-…` master secret, with
+  only `-d kinematic` / `-d tata` differing.
+- The Tata DSN in `kinematic/supabase-selfhost/tata-jwt-…` (`PGRST_DB_URI`) connects as **`authenticator`**, which
+  cannot do DDL ("must be owner of table"). Two traps come with it: it is **keyword/value** form
+  (`host=… dbname=… password=…`), not a URL, so URL-shaped parsing silently yields the whole string — and a value
+  containing `=` passed to `psql -d` is read as a conninfo string, so you connect as `authenticator` while believing
+  you are the master. For DDL, name the database explicitly with `-d tata` and do not touch that DSN.
 - The RDS instance is private (not publicly accessible). The **Supabase MCP connector cannot reach any of
   this** (it only sees supabase.com projects) — do not try it; the old project ids
   (`clldjlojtmrrpozydqxk`, `lnvxqjqfsxvtjvbzphou`) are stale.
