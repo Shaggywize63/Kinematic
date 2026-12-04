@@ -713,10 +713,18 @@ describe('compute', () => {
       { employeeId: people.chitra!.id, month: M, daysInMonth: 31, presentDays: 31, paidLeaveDays: 0, weeklyOffs: 0, holidays: 0, lopDays: 1.5, overtimeHours: 18, locked: false },
     ];
     m.adjustments = [{ id: bonus.id, employeeId: people.aarav!.id, month: M, kind: 'bonus', amount: 25000, taxable: true, note: 'Diwali' }];
-    m.loans = [
-      { id: loan1.id, employeeId: people.aarav!.id, kind: 'loan', principal: 50000, emi: 12000, startMonth: '2026-08', recovered: 41000 },
-      { id: loan2.id, employeeId: people.aarav!.id, kind: 'advance', principal: 10000, emi: 5000, startMonth: M, recovered: 0 },
-    ];
+    // The service does not read loans in the order they were created — inputs.service.ts orders them by
+    // (created_at, id). Those are the same thing only until the two POSTs above land in the same millisecond:
+    // then created_at ties, the tiebreak is the row's RANDOM uuid, and the two LOAN lines swap. Hard-coding the
+    // insertion order here made this test fail on CI roughly whenever that happened. So mirror the loader.
+    const loanSpec: Record<string, Record<string, unknown>> = {
+      [loan1.id]: { id: loan1.id, employeeId: people.aarav!.id, kind: 'loan', principal: 50000, emi: 12000, startMonth: '2026-08', recovered: 41000 },
+      [loan2.id]: { id: loan2.id, employeeId: people.aarav!.id, kind: 'advance', principal: 10000, emi: 5000, startMonth: M, recovered: 0 },
+    };
+    m.loans = [loan1.id, loan2.id]
+      .map((id) => stored('hrms_loans', id))
+      .sort((a: Row, b: Row) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)))
+      .map((row: Row) => loanSpec[String(row.id)]);
     const want = computePayRunPayslips(m, M, IDS.ENT, 'x').map(({ id, runId, ...rest }) => rest);
     expect(want).toHaveLength(5);
     const got = run.payslips.map(({ id, runId, ...rest }: Row) => rest);
@@ -728,8 +736,11 @@ describe('compute', () => {
     // left out: the draft (onboarding), the person with no structure or CTC, and the other legal entity
     const on = run.payslips.map((p: Row) => p.employeeId);
     for (const k of ['fay', 'gus', 'hari']) expect(on).not.toContain(people[k]!.id);
-    // the first loan is capped at what is left (50000 - 41000), the advance takes its EMI
-    expect(run.payslips[0].deductions.filter((l: Row) => l.code === 'LOAN').map((l: Row) => l.amount)).toEqual([9000, 5000]);
+    // The loan is capped at what is left (50000 - 41000), the advance takes its EMI. Tie each amount to its own
+    // loan rather than to a position: the two LOAN lines come out in storage order (created_at, then the random
+    // id on a tie), so a positional assertion here was a coin flip whenever both were created in one millisecond.
+    expect(Object.fromEntries(run.payslips[0].deductions.filter((l: Row) => l.code === 'LOAN').map((l: Row) => [l.name, l.amount])))
+      .toEqual({ 'Loan EMI': 9000, 'Advance recovery': 5000 });
   });
 
   it('stamps law_version, computed_at, status and an input fingerprint on the run, and writes "Computed N payslips" to the audit', async () => {
