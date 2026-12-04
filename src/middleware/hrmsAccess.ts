@@ -27,6 +27,19 @@ import { logger } from '../lib/logger';
  *
  * An org that OWNS clients is refused as well: that is the operator's own organisation, and its HRMS rows are
  * the operator's, not any client's.
+ *
+ * WHAT THE CHECK LOOKS AT, and why it is not `clients.login_org_id`. The first version of this guard asked
+ * "is the caller's org the `login_org_id` of exactly one client?". That reads a CONFIGURATION column, and on
+ * the live Kinematic tenant it is set for only 2 of 28 clients even though all 25 orgs that hold client users
+ * hold exactly one client's users each (checked 4 Dec 2026). It would therefore have refused 184 of 196
+ * client users whose organisation genuinely is their own — the grant would appear in Client Management and
+ * then 403 on every call. `login_org_id` is written by `orgPerClient()` and is simply absent on clients made
+ * before it, or made another way.
+ *
+ * So the check asks the MEMBERSHIP question instead, which is the property the isolation actually rests on:
+ * does any user of a DIFFERENT client live in this organisation? That is exactly the condition under which
+ * two clients would share one set of employee rows, it needs no column to have been populated, and it stays
+ * true as the data moves — adding a second client's user closes HRMS for both within the cache's minute.
  */
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
@@ -45,51 +58,80 @@ function grantedModules(req: AuthRequest): string[] {
 
 // ── org isolation, cached briefly ────────────────────────────────────────────
 //
-// Two indexed reads per org. Cached for a minute so a page of HRMS calls does not re-ask on every request,
-// and short enough that adding a client to an org closes HRMS within the minute rather than at the next deploy.
+// Three indexed reads. Cached for a minute so a page of HRMS calls does not re-ask on every request, and
+// short enough that adding a client to an org closes HRMS within the minute rather than at the next deploy.
+//
+// The cache is keyed by org AND client, not by org alone: two of the three verdicts below depend on who is
+// asking ("belongs to a different client", "holds none of your people"), so a verdict cached under the org
+// would be served to the client it was never about — refusing the rightful client for a minute.
 
 interface OrgVerdict { ok: boolean; why: string; at: number }
 const ORG_TTL_MS = 60_000;
 const orgCache = new Map<string, OrgVerdict>();
 
+const cacheKey = (orgId: string, clientId: string | null) => `${orgId}|${clientId ?? ''}`;
+
 /** Exposed for tests: drop what has been cached about an org (or all of it). */
 export function forgetOrgIsolation(orgId?: string): void {
-  if (orgId) orgCache.delete(orgId);
-  else orgCache.clear();
+  if (!orgId) return orgCache.clear();
+  for (const k of [...orgCache.keys()]) if (k.startsWith(`${orgId}|`)) orgCache.delete(k);
 }
 
 export async function orgIsolatedForHrms(orgId: string, clientId: string | null): Promise<OrgVerdict> {
-  const hit = orgCache.get(orgId);
+  const key = cacheKey(orgId, clientId);
+  const hit = orgCache.get(key);
   if (hit && Date.now() - hit.at < ORG_TTL_MS) return hit;
 
+  const at = () => Date.now();
   let verdict: OrgVerdict;
   try {
-    const { data: logins, error: e1 } = await supabaseAdmin
-      .from('clients').select('id').eq('login_org_id', orgId).limit(5);
-    if (e1) throw e1;
-    const { data: owned, error: e2 } = await supabaseAdmin
+    // A client grant with no client on the request has nothing to isolate; the operator's own path went
+    // through isMasterCaller long before this.
+    if (!clientId) {
+      verdict = { ok: false, why: 'there is no client on the request', at: at() };
+      orgCache.set(key, verdict);
+      return verdict;
+    }
+
+    // 1. Does this organisation own client accounts? Then it is the operator's own, and its HR records are
+    //    the operator's — not any client's.
+    const { data: owned, error: e1 } = await supabaseAdmin
       .from('clients').select('id').eq('owner_org_id', orgId).limit(1);
+    if (e1) throw e1;
+
+    // 2. Does anybody from ANOTHER client live in this organisation? This is the sharing condition itself:
+    //    HRMS rows carry no client, so those two clients would read and write the same employees.
+    const { data: foreign, error: e2 } = await supabaseAdmin
+      .from('users').select('id').eq('org_id', orgId)
+      .not('client_id', 'is', null).neq('client_id', clientId).limit(1);
     if (e2) throw e2;
 
-    const ids = ((logins || []) as { id: string }[]).map((r) => String(r.id));
-    if (((owned || []) as unknown[]).length > 0) {
-      verdict = { ok: false, why: 'this organisation owns client accounts, so its HR records are not a client\'s', at: Date.now() };
-    } else if (ids.length === 0) {
-      verdict = { ok: false, why: 'this organisation is not a client\'s own organisation', at: Date.now() };
-    } else if (ids.length > 1) {
-      verdict = { ok: false, why: 'this organisation is shared by more than one client, and HR records are held per organisation', at: Date.now() };
-    } else if (clientId && ids[0] !== clientId) {
-      verdict = { ok: false, why: 'this organisation belongs to a different client', at: Date.now() };
+    // 3. Is this organisation actually theirs — does it hold any of their own people? Without this, any org
+    //    id a caller could name would pass just by holding nobody else.
+    const { data: mine, error: e3 } = await supabaseAdmin
+      .from('users').select('id').eq('org_id', orgId).eq('client_id', clientId).limit(1);
+    if (e3) throw e3;
+
+    // Order matters for the sentence the caller is given, not for the decision. "Holds none of your people"
+    // is checked before "shared": an organisation the caller has nobody in is not shared with them, it is
+    // simply not theirs, and saying "shared by more than one client" there would be untrue.
+    const any = (v: unknown) => Array.isArray(v) && v.length > 0;
+    if (any(owned)) {
+      verdict = { ok: false, why: 'this organisation owns client accounts, so its HR records are not a client\'s', at: at() };
+    } else if (!any(mine)) {
+      verdict = { ok: false, why: 'this organisation holds none of your people, so it is not your own organisation', at: at() };
+    } else if (any(foreign)) {
+      verdict = { ok: false, why: 'this organisation is shared by more than one client, and HR records are held per organisation', at: at() };
     } else {
-      verdict = { ok: true, why: '', at: Date.now() };
+      verdict = { ok: true, why: '', at: at() };
     }
   } catch (err: unknown) {
     // A failed check is a CLOSED door, never an open one.
     logger.warn(`[hrms-access] could not check org isolation for ${orgId}: ${(err as { message?: string })?.message || err}`);
-    verdict = { ok: false, why: 'the organisation\'s HR isolation could not be confirmed', at: Date.now() };
+    verdict = { ok: false, why: 'the organisation\'s HR isolation could not be confirmed', at: at() };
   }
 
-  orgCache.set(orgId, verdict);
+  orgCache.set(key, verdict);
   return verdict;
 }
 
