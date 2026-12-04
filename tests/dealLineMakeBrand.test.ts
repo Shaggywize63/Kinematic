@@ -483,14 +483,16 @@ describe('MAC funnel reference rule', () => {
 
 // ── GET line items ──────────────────────────────────────────────────────────
 describe('GET /deals/:id/line-items', () => {
-  it('carries make / brand / funnel reference / order value, reference and line_total on every line', async () => {
+  it('carries make / brand / funnel reference / order value, reference and NET line_total on every line', async () => {
     const d = deal();
-    line(d.id, { make_id: 'm', make_name: 'Festo', brand_id: 'b', brand_name: 'MAC', funnel_ref: 'F1', order_value: 90 }, { sku: '13280', line_total: 100, position: 0 });
-    line(d.id, {}, { sku: null, line_total: 40, position: 1 });
+    // Line 1 is taxed: the generated column stores gross 236 (2 x 100 x 1.18); the API returns NET 200.
+    line(d.id, { make_id: 'm', make_name: 'Festo', brand_id: 'b', brand_name: 'MAC', funnel_ref: 'F1', order_value: 90 }, { sku: '13280', quantity: 2, unit_price: 100, tax_pct: 18, line_total: 236, position: 0 });
+    // Line 2 is untaxed: net == stored.
+    line(d.id, {}, { sku: null, quantity: 1, unit_price: 40, tax_pct: 0, line_total: 40, position: 1 });
     const res = await get(`/crm/deals/${d.id}/line-items`);
     expect(res.status).toBe(200);
     expect(res.body).toHaveLength(2);
-    expect(res.body[0]).toMatchObject({ reference: '13280', line_total: 100, make_id: 'm', make_name: 'Festo', brand_id: 'b', brand_name: 'MAC', funnel_ref: 'F1', order_value: 90 });
+    expect(res.body[0]).toMatchObject({ reference: '13280', line_total: 200, make_id: 'm', make_name: 'Festo', brand_id: 'b', brand_name: 'MAC', funnel_ref: 'F1', order_value: 90 });
     expect(res.body[1]).toMatchObject({ reference: null, line_total: 40, make_id: null, make_name: null, brand_id: null, brand_name: null, funnel_ref: null, order_value: null });
   });
 
