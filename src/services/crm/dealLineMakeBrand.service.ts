@@ -172,7 +172,7 @@ export async function resolveLineCustomFields(input: ResolveInput): Promise<Reco
 /** Make / brand / funnel / order as top-level keys on a line, plus `reference` (= sku). Only call for connected-B2B lines. */
 export function presentLine<T extends Row>(row: T): T & {
   make_id: string | null; brand_id: string | null; make_name: string | null; brand_name: string | null;
-  funnel_ref: string | null; order_value: number | null; reference: string | null;
+  funnel_ref: string | null; order_value: number | null; reference: string | null; line_total: number | null;
 } {
   const cf: Row = (row?.custom_fields && typeof row.custom_fields === 'object') ? row.custom_fields : {};
   const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -185,7 +185,32 @@ export function presentLine<T extends Row>(row: T): T & {
     funnel_ref: str(cf.funnel_ref),
     order_value: orderOrNull(cf.order_value),
     reference: row?.sku ?? null,
+    // Connected-B2B deal value is NET of GST. The stored `line_total` is a GENERATED column that
+    // multiplies by (1 + tax_pct/100); strip that factor so the per-line value shown everywhere
+    // (web/iOS/Android detail) matches the net the quote/editor shows and the net `crm_deals.amount`
+    // the recompute trigger stores for Spark deals. Mirrors the trigger's per-line rounding exactly.
+    line_total: netLineTotal(row),
   };
+}
+
+/**
+ * NET-of-GST value of a single line: quantity x unit_price x (1 - discount%). This is the deliberate
+ * drop of the generated column's (1 + tax_pct/100) factor for connected-B2B lines. Rounded to 2 dp per
+ * line, identical to the crm_recompute_deal_amount trigger, so the detail card's Σ line_total equals the
+ * stored deal amount. Falls back to the stored line_total only when quantity/unit_price aren't numeric.
+ */
+export function netLineTotal(row: Row): number | null {
+  // null / undefined / '' are NOT numbers (Number(null) === 0 would silently zero a line).
+  const numOrNull = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const q = numOrNull(row?.quantity);
+  const up = numOrNull(row?.unit_price);
+  if (q === null || up === null) return numOrNull(row?.line_total);
+  const disc = numOrNull(row?.discount_pct) ?? 0;
+  return Math.round(q * up * (1 - disc / 100) * 100) / 100;
 }
 
 /** Is a deal of this client on the connected-B2B flow? The deal's own client wins over the request's. */
