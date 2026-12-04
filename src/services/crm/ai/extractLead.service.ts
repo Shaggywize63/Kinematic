@@ -14,6 +14,7 @@
  * prompt so the model can also fill admin-defined fields by their key.
  */
 import { AppError } from '../../../utils';
+import { normalizeIndianMobile } from './phone';
 import { AIService } from '../../ai.service';
 import { supabaseAdmin } from '../../../lib/supabase';
 import { logger } from '../../../lib/logger';
@@ -58,14 +59,10 @@ function str(v: unknown): string | null {
   return t || null;
 }
 
-// Normalise an Indian mobile to the 10-digit form the lead schema requires
-// (^\d{10}$). Drops country code / spaces / punctuation and keeps the last 10
-// digits; returns null if it can't produce exactly 10.
-function phone10(v: unknown): string | null {
-  const digits = (typeof v === 'string' ? v : '').replace(/\D/g, '');
-  if (digits.length < 10) return null;
-  return digits.slice(-10);
-}
+// Normalise an Indian mobile to the 10-digit form the lead schema requires (^\d{10}$), through the same
+// helper the card scan uses — keeping the last 10 digits was right for "+91…" but wrong for a number with
+// an extension after it ("9876543210 ext 22" became 7654321022, which looks valid and is not).
+const phone10 = (v: unknown): string | null => normalizeIndianMobile(v);
 
 const GENDERS = new Set(['male', 'female', 'other', 'prefer_not_to_say']);
 const CHANNELS = new Set(['email', 'phone', 'whatsapp', 'sms']);
