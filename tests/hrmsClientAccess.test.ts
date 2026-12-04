@@ -29,6 +29,10 @@ const CLIENT_ID = uid(2, 'c');
 const OTHER_CLIENT = uid(3, 'c');
 const OWNER_ORG = uid(4, 'c');
 
+/** Put a user of `clientId` into `orgId`. Membership is what the isolation check reads. */
+const member = (orgId: string, clientId: string | null, n = 50) =>
+  (fake.tables.users ??= []).push({ id: uid(n, 'e'), org_id: orgId, client_id: clientId });
+
 let user: any = MASTER;
 const app = express();
 app.use(express.json());
@@ -47,9 +51,16 @@ beforeEach(() => {
   fake.reset?.();
   forgetOrgIsolation();
   user = MASTER;
-  // One client, in its own login org: the arrangement that makes a grant safe.
+  // One client whose organisation holds only its own people: the arrangement that makes a grant safe.
+  //
+  // Note which column is NOT what makes this safe. `login_org_id` is set here because the real rows carry it
+  // for clients made through orgPerClient(), but the guard never reads it — on the live Kinematic tenant it is
+  // null for 26 of 28 clients whose org is nonetheless theirs alone. What the guard reads is the membership
+  // below.
   (fake.tables.clients ??= []).length = 0;
   fake.tables.clients.push({ id: CLIENT_ID, name: 'Acme', login_org_id: CLIENT_ORG, owner_org_id: OWNER_ORG });
+  (fake.tables.users ??= []).length = 0;
+  member(CLIENT_ORG, CLIENT_ID);
 });
 
 describe('the master admin', () => {
@@ -115,12 +126,24 @@ describe('organisation isolation', () => {
     expect((await api().get('/hrms/bootstrap')).status).toBe(200);
   });
 
-  it('SHUTS HRMS FOR BOTH when a second client joins the organisation', async () => {
+  it('LETS THEM IN WITH NO login_org_id ON THE ROW — which is most clients', async () => {
+    // The bug this replaced. The first guard required clients.login_org_id to point at the caller's org; on
+    // the live Kinematic tenant that column is set for 2 of 28 clients, while every org holding client users
+    // holds exactly one client's. The grant would have shown in Client Management and then 403'd for 184 of
+    // 196 client users. Their org is theirs — the membership says so — so they go through.
+    fake.tables.clients.length = 0;
+    fake.tables.clients.push({ id: CLIENT_ID, name: 'Acme', login_org_id: null, owner_org_id: OWNER_ORG });
+    forgetOrgIsolation();
+    user = asClient(['hrms_core']);
+    expect((await api().get('/hrms/bootstrap')).status).toBe(200);
+  });
+
+  it('SHUTS HRMS FOR BOTH when a second client\'s people join the organisation', async () => {
     user = asClient(['hrms_core']);
     expect((await api().get('/hrms/bootstrap')).status).toBe(200);
 
-    // A second client is added to the same login org. HRMS rows do not distinguish them.
-    fake.tables.clients.push({ id: OTHER_CLIENT, name: 'Beta', login_org_id: CLIENT_ORG, owner_org_id: OWNER_ORG });
+    // Somebody from a second client is now in the same org. HRMS rows do not distinguish them.
+    member(CLIENT_ORG, OTHER_CLIENT, 51);
     forgetOrgIsolation();                       // the verdict is cached for a minute in real use
 
     const res = await api().get('/hrms/bootstrap');
@@ -129,7 +152,8 @@ describe('organisation isolation', () => {
   });
 
   it('refuses an operator organisation, whose HR records are the operator’s own', async () => {
-    // The caller's org owns client accounts, so it is not a client's own org.
+    // The caller's org owns client accounts, so it is not a client's own org — even though its membership is
+    // otherwise clean, which is why this is checked first.
     fake.tables.clients.push({ id: OTHER_CLIENT, name: 'Owned', login_org_id: uid(5, 'c'), owner_org_id: CLIENT_ORG });
     forgetOrgIsolation();
     user = asClient(['hrms_core']);
@@ -138,35 +162,57 @@ describe('organisation isolation', () => {
     expect(res.body.error).toMatch(/owns client accounts/i);
   });
 
-  it('refuses an organisation that belongs to no client at all', async () => {
+  it('refuses an organisation that holds none of the caller\'s people', async () => {
+    // Nobody from this client is in that org, so naming it must not be enough — otherwise any unused org id
+    // would pass simply by holding nobody else.
     forgetOrgIsolation();
     user = asClient(['hrms_core'], { org_id: uid(6, 'c') });
     const res = await api().get('/hrms/bootstrap');
     expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/not a client's own organisation/i);
+    expect(res.body.error).toMatch(/holds none of your people/i);
   });
 
-  it('refuses an organisation that belongs to a DIFFERENT client', async () => {
+  it('refuses an organisation whose people belong to a DIFFERENT client', async () => {
+    // Told "holds none of your people", not "shared": the caller has nobody there, so nothing is shared
+    // WITH them — the org is just somebody else's.
     forgetOrgIsolation();
     user = asClient(['hrms_core'], { client_id: OTHER_CLIENT });
     const res = await api().get('/hrms/bootstrap');
     expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/different client/i);
+    expect(res.body.error).toMatch(/holds none of your people/i);
+  });
+
+  it('refuses a request carrying no client at all', async () => {
+    forgetOrgIsolation();
+    user = asClient(['hrms_core'], { client_id: null });
+    const res = await api().get('/hrms/bootstrap');
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/no client on the request/i);
+  });
+
+  it('does NOT serve one client\'s refusal to another: the verdict is cached per client, not per org', async () => {
+    // Both callers name CLIENT_ORG. The impostor is refused; the rightful client must still get in, from a
+    // cache entry of its own. Keying the cache on the org alone would refuse them both for a minute.
+    user = asClient(['hrms_core'], { client_id: OTHER_CLIENT });
+    expect((await api().get('/hrms/bootstrap')).status).toBe(403);
+
+    user = asClient(['hrms_core']);              // no forgetOrgIsolation(): the first verdict is still cached
+    expect((await api().get('/hrms/bootstrap')).status).toBe(200);
   });
 
   it('closes the door when the check itself cannot be made', async () => {
-    // A failed lookup must never read as "no other clients found".
+    // A failed lookup must never read as "nobody else found".
     forgetOrgIsolation();
-    fake.missing.add('clients');
+    fake.missing.add('users');
     user = asClient(['hrms_core']);
     const res = await api().get('/hrms/bootstrap');
     expect(res.status).toBe(403);
     expect(res.body.error).toMatch(/could not be confirmed/i);
-    fake.missing.delete('clients');
+    fake.missing.delete('users');
   });
 
   it('never applies to the master admin, who is not a client', async () => {
-    fake.tables.clients.push({ id: OTHER_CLIENT, name: 'Beta', login_org_id: CLIENT_ORG, owner_org_id: OWNER_ORG });
+    member(CLIENT_ORG, OTHER_CLIENT, 52);
     forgetOrgIsolation();
     user = { ...MASTER, org_id: IDS.ORG ?? MASTER.org_id };
     expect((await api().get('/hrms/bootstrap')).status).not.toBe(403);
