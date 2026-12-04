@@ -18,11 +18,12 @@ jest.mock('../src/services/crm/ai/aiClient', () => ({ complete: jest.fn() }));
 import {
   modulesFromRows, stepsFor, canPinFieldTiles, mergeAnswers, sanitiseLeadDraft, sanitiseFormsDraft, gradeStages, slugKey,
   leadTemplate, formsTemplate, businessProfileText, ACTIVITY_IDS, INDUSTRY_IDS, DRAFT_FIELD_TYPES, DRAFT_QTYPES,
-  MAX_DRAFT_FIELDS, MAX_FORM_QUESTIONS, JOB_ID,
+  MAX_DRAFT_FIELDS, MAX_FORM_QUESTIONS, JOB_ID, answersSummary,
 } from '../src/services/onboarding/onboardingModel';
 import { draftLeadForm, draftForms, extractJson } from '../src/services/onboarding/onboardingDraft';
 import {
   getState, saveAnswers, markApplied, completeOnboarding, skipOnboarding, listForOperator, startForClient, openForClient,
+  answersForOperator,
 } from '../src/services/onboarding/onboarding.service';
 import { complete } from '../src/services/crm/ai/aiClient';
 
@@ -496,6 +497,123 @@ describe('Client Management', () => {
     expect(row.status).toBe('pending');
     expect(row.answers).toEqual({ business: { industry: 'fmcg' } });
     expect(row.applied).toEqual({ 'lead.pipeline': { ok: true } });
+  });
+
+  // ── What the client chose ──────────────────────────────────────────────────
+  //
+  // The raw jsonb is not a readable answer: it carries catalogue IDS, not labels, and the wizard's own shapes.
+  // These pin the rendering AND the thing that made this worth building — that a job which did NOT apply is
+  // visible. A client's setup once reported success with four jobs failed on a database constraint, and the only
+  // record was a ledger nothing displayed.
+
+  it('renders every step a client answered, with labels rather than catalogue ids', async () => {
+    row.status = 'completed';
+    row.answers = {
+      business: { industry: 'building', sell_to: 'b2b', regions: 'Maharashtra, Gujarat', description: 'We make TMT bars.' },
+      activities: { selected: ['visit', 'order'], geofence: true },
+      leads: {
+        sources: ['Field visits', 'Referrals'],
+        stages: [{ name: 'Lead captured' }, { name: 'Qualified' }, { name: 'Won' }],
+        fields: [{ label: 'Project type', enabled: true }, { label: 'Dropped field', enabled: false }],
+        stagnant_days: 14,
+      },
+      insights: { crm: ['lead_aging', 'lead_velocity'] },
+      field: { shift_start: '09:30', shift_end: '18:30', weekly_off: [0], selfie_required: true },
+      expenses: { categories: ['Travel', 'Food'], mileage_rate: 12, enforcement: 'block' },
+      supply: { channel: 'dealers', credit_days: 30 },
+    };
+    const out = await answersForOperator(operator, CLIENT);
+    const by = Object.fromEntries(out.sections.map((x) => [x.step, x.lines.join(' | ')]));
+
+    // Labels, not ids: 'building' and 'visit' mean nothing to a reader.
+    expect(by.business).toContain('Industry: Building materials');
+    expect(by.business).toContain('Sells to: businesses');
+    expect(by.activities).toContain('Customer or outlet visits');
+    expect(by.activities).toContain('Order taking');
+    expect(by.activities).not.toContain('visit, order');
+
+    expect(by.leads).toContain('Pipeline: Lead captured → Qualified → Won');
+    expect(by.leads).toContain('Lead sources: Field visits, Referrals');
+    // A field they turned off is counted, not listed as chosen.
+    expect(by.leads).toContain('Lead fields (1): Project type');
+    expect(by.leads).toContain('1 suggested field(s) they turned off');
+    expect(by.leads).toContain('stagnant after 14 days');
+
+    expect(by.field).toContain('Shift: 09:30 to 18:30');
+    expect(by.field).toContain('Weekly off: Sunday');
+    expect(by.field).toContain('Selfie at check-in: yes');
+    expect(by.expenses).toContain('Over the limit: blocked');
+    expect(by.supply).toContain('Sells to dealers directly');
+    expect(by.insights).toContain('CRM tiles (2)');
+  });
+
+  it('leaves out a step with nothing answered, rather than showing blanks', () => {
+    const out = answersSummary({ business: { industry: 'fmcg' } });
+    expect(out.map((x) => x.step)).toEqual(['business']);
+    // welcome / build / done carry no answers and never appear.
+    expect(out.some((x) => ['welcome', 'build', 'done'].includes(x.step))).toBe(false);
+  });
+
+  it('survives a half-finished run and junk shapes without throwing', () => {
+    expect(answersSummary(null)).toEqual([]);
+    expect(answersSummary({})).toEqual([]);
+    expect(() => answersSummary({ leads: 'not an object', activities: { selected: 'nope' } } as any)).not.toThrow();
+    expect(answersSummary({ leads: { stages: [{}, { name: '' }] } } as any)).toEqual([]);
+    // A titled-nothing form must not render as "Forms (1): (3 questions)".
+    expect(answersSummary({ forms: { forms: [{ questions: [1, 2, 3] }] } } as any)).toEqual([]);
+  });
+
+  it('SHOWS THE JOBS THAT DID NOT APPLY, with the reason the server gave', async () => {
+    row.status = 'completed';
+    row.answers = { insights: { crm: ['lead_aging'] } };
+    row.applied = {
+      'lead.pipeline': { ok: true, at: '2026-12-03T16:01:15.452Z' },
+      'insight.crm.lead_aging': { ok: false, at: '2026-12-03T16:01:24.932Z', detail: 'violates check constraint "crm_dashboard_layouts_page_check"' },
+      'insight.crm.lead_velocity': { ok: false, at: '2026-12-03T16:01:25.021Z', detail: 'violates check constraint "crm_dashboard_layouts_page_check"' },
+    };
+    const out = await answersForOperator(operator, CLIENT);
+    expect(out.jobs_done).toBe(1);
+    expect(out.jobs_failed).toBe(2);
+    expect(out.failures.map((f) => f.id)).toEqual(['insight.crm.lead_aging', 'insight.crm.lead_velocity']);
+    expect(out.failures[0].detail).toMatch(/crm_dashboard_layouts_page_check/);
+    expect(out.failures[0].at).toBe('2026-12-03T16:01:24.932Z');
+    // The status says completed while part of it was refused — which is exactly the state worth seeing.
+    expect(out.status).toBe('completed');
+  });
+
+  it('a job with no recorded reason still reads as a failure', async () => {
+    row.status = 'completed';
+    row.applied = { 'lead.pipeline': { ok: false } };
+    const out = await answersForOperator(operator, CLIENT);
+    expect(out.failures).toEqual([{ id: 'lead.pipeline', detail: 'No reason was recorded.', at: null }]);
+  });
+
+  it('counts only the steps that can hold an answer, so welcome/build/done never read as blank', async () => {
+    row.answers = { business: { industry: 'fmcg' } };
+    const out = await answersForOperator(operator, CLIENT);
+    expect(out.steps).toContain('welcome');
+    expect(out.steps).toContain('build');
+    expect(out.steps).toContain('done');
+    const answerable = out.answerable.map((x) => x.step);
+    expect(answerable).not.toContain('welcome');
+    expect(answerable).not.toContain('build');
+    expect(answerable).not.toContain('done');
+    // Every answerable step carries the label the sections use, so a blank one can be named.
+    expect(out.answerable.find((x) => x.step === 'business')?.label).toBe('Their business');
+    expect(answerable.length).toBe(out.steps.length - 3);
+  });
+
+  it('carries the raw answers too, for when the summary is not enough', async () => {
+    row.answers = { business: { industry: 'fmcg', sell_to: 'b2c' } };
+    const out = await answersForOperator(operator, CLIENT);
+    expect(out.raw).toEqual({ business: { industry: 'fmcg', sell_to: 'b2c' } });
+  });
+
+  it('is for the Kinematic team only, and 404s on a client with no onboarding', async () => {
+    await expect(answersForOperator(admin, CLIENT)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(answersForOperator(operator, 'not-a-uuid')).rejects.toMatchObject({ statusCode: 400 });
+    row = null;
+    await expect(answersForOperator(operator, CLIENT)).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('refuses an id that is not a client', async () => {

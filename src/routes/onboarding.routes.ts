@@ -18,6 +18,7 @@ router.post('/applied', ctrl.applied);
 router.post('/complete', ctrl.complete);
 router.post('/skip', ctrl.skip);
 router.get('/clients', ctrl.operatorList);
+router.get('/clients/:id/answers', ctrl.operatorAnswers);
 router.post('/clients/:id/start', ctrl.operatorStart);
 
 export default router;

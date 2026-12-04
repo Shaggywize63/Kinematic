@@ -84,6 +84,24 @@ const serialised = (v: unknown) => JSON.stringify(v);
 const withoutRandomHex = (v: unknown) =>
   JSON.stringify(v, (k, val) => ((k === 'pin_hash' || k === 'token_hash' || k === 'token' || /(^|_)id$/.test(k)) ? undefined : val));
 
+// ── the clock, pinned ────────────────────────────────────────────────────────
+//
+// Every shift below is expressed as an offset from "now", and `hm()` wraps past midnight. That made the suite
+// fail for ~11 hours of every day: before 11:20 IST, SHIFT_OVER's "started 680 minutes ago, ended 200 minutes
+// ago" wrapped to 23:03 → 07:03 — a MIDNIGHT-SPANNING window still flagged `is_night: false`, which the board
+// and the sweep rightly refuse to read as a finished day shift. The fixture was wrong, not the engine: there is
+// no day shift that ended 200 minutes ago when the time is 02:00. So the clock is pinned to an afternoon, where
+// every offset this file uses (-680 .. +480) stays inside the same day and means what it says at any hour.
+//
+// Only `Date` is faked. The timers stay real, because supertest and the express stack need them.
+jest.useFakeTimers({
+  doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame',
+    'requestIdleCallback', 'cancelIdleCallback', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval',
+    'setTimeout', 'clearTimeout'],
+});
+jest.setSystemTime(new Date('2026-06-15T09:30:00.000Z'));   // 15:00 IST
+afterAll(() => { jest.useRealTimers(); });
+
 // ── a shift built around the moment the suite runs, so lateness is deterministic ──
 const NOW = istNow();
 /** A time-of-day `offset` minutes from now, wrapping midnight. */
