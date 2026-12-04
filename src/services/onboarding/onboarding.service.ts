@@ -25,8 +25,8 @@ import { logger } from '../../lib/logger';
 import { isPlatformOperator } from '../../lib/tenantScope';
 import { CLIENT_ADMIN_ROLES } from '../clientAdmins.service';
 import {
-  ACTIVITY_CATALOGUE, INDUSTRIES, JOB_ID, MAX_ANSWERS_BYTES, businessProfileText, isStepId, mergeAnswers,
-  modulesFromRows, stepsFor, type OnboardingModules, type StepId,
+  ACTIVITY_CATALOGUE, INDUSTRIES, JOB_ID, MAX_ANSWERS_BYTES, answersSummary, businessProfileText, isStepId,
+  mergeAnswers, modulesFromRows, stepsFor, STEP_LABEL, type AnswerSection, type OnboardingModules, type StepId,
 } from './onboardingModel';
 
 export type OnboardingStatus = 'not_started' | 'pending' | 'in_progress' | 'completed' | 'skipped';
@@ -277,6 +277,89 @@ export async function listForOperator(user: OnboardingUser): Promise<OperatorRow
       jobs_done: jobs.filter((j) => j?.ok === true).length, jobs_failed: jobs.filter((j) => j?.ok === false).length,
     };
   });
+}
+
+/**
+ * WHAT ONE CLIENT CHOSE, for the Kinematic team to read.
+ *
+ * Operator-only, and per client on purpose: the operator LIST is a status board and must stay cheap, so it does
+ * not carry anybody's answers. Sending every client's answers to the browser to show one client's would be both
+ * wasteful and more of their business than the page needs.
+ *
+ * It returns three things, and the third is the one that earns its place:
+ *
+ *   `sections`  every answer, grouped by the step it was given in and rendered for a person (answersSummary).
+ *   `raw`       the stored jsonb, for the times a summary is not enough — a disputed figure, or an answer shape
+ *               that changed since.
+ *   `failures`  the jobs that did NOT apply, with the reason the server gave at the time.
+ *
+ * `failures` exists because of how this gap was found. A client's setup reported success while four of its jobs
+ * had failed on a database constraint, and the only record was the `applied` ledger, which nothing displayed. The
+ * admin's report was "onboarding is not happening"; what had actually happened was that the Insights step was
+ * refused four times and nobody could see it. A summary of what somebody chose is worth little beside the fact
+ * that part of it was never applied, so both are here.
+ */
+/** The steps in the wizard that ask the client nothing: they carry no answer and never count as blank. */
+const NO_ANSWER_STEPS = new Set<StepId>(['welcome', 'build', 'done']);
+
+export interface OperatorAnswers {
+  client: { id: string; name: string };
+  status: OnboardingStatus;
+  started_at: string | null;
+  completed_at: string | null;
+  skipped_at: string | null;
+  updated_at: string | null;
+  /** The steps this client was asked, from their module grants — so an unanswered step reads as unanswered, not absent. */
+  steps: StepId[];
+  /**
+   * The steps that can actually CARRY an answer, with their labels. `steps` always includes welcome / build /
+   * done, which ask nothing, so counting `steps` against `sections` would report those three as blank forever.
+   */
+  answerable: Array<{ step: StepId; label: string }>;
+  sections: AnswerSection[];
+  jobs_done: number;
+  jobs_failed: number;
+  failures: Array<{ id: string; detail: string; at: string | null }>;
+  /** The business profile KINI was taught on completion, or null if it has not completed. */
+  kini_profile: string | null;
+  raw: Record<string, unknown>;
+}
+
+export async function answersForOperator(user: OnboardingUser, clientId: string): Promise<OperatorAnswers> {
+  requireOperator(user);
+  if (!isUUID(clientId)) throw new AppError(400, 'That is not a valid client.', 'VALIDATION_ERROR');
+
+  const { data: client } = await db().from('clients').select('id, name').eq('id', clientId).maybeSingle();
+  const c = client as { id: string; name: string | null } | null;
+  if (!c) throw new AppError(404, 'That client could not be found.', 'NOT_FOUND');
+
+  const row = await readRow(clientId);
+  if (!row) throw new AppError(404, 'This client has not been opened for onboarding.', 'NOT_FOUND');
+
+  const answers = asObject(row.answers);
+  const applied = asObject(row.applied) as Record<string, { ok?: boolean; detail?: string; at?: string }>;
+  const entries = Object.entries(applied);
+  const asked = stepsFor(await modulesForClient(clientId));
+
+  return {
+    client: { id: c.id, name: c.name ?? '' },
+    status: row.status,
+    started_at: row.started_at,
+    completed_at: row.completed_at,
+    skipped_at: row.skipped_at,
+    updated_at: row.updated_at,
+    steps: asked,
+    answerable: asked.filter((x) => !NO_ANSWER_STEPS.has(x)).map((step) => ({ step, label: STEP_LABEL[step] })),
+    sections: answersSummary(answers),
+    jobs_done: entries.filter(([, j]) => j?.ok === true).length,
+    jobs_failed: entries.filter(([, j]) => j?.ok === false).length,
+    failures: entries
+      .filter(([, j]) => j?.ok === false)
+      .map(([id, j]) => ({ id, detail: String(j?.detail ?? 'No reason was recorded.'), at: j?.at ?? null }))
+      .sort((x, y) => x.id.localeCompare(y.id)),
+    kini_profile: row.status === 'completed' ? businessProfileText(c.name ?? '', answers) || null : null,
+    raw: answers,
+  };
 }
 
 /**
