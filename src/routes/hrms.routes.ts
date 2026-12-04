@@ -38,7 +38,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils';
 import { logger } from '../lib/logger';
 import { perRouteLimit } from '../middleware/security';
-import { requireHrmsAccess } from '../middleware/hrmsAccess';
+import { requireHrmsAccess, requireHrmsModule } from '../middleware/hrmsAccess';
 import { scopeOf, UUID_RE } from '../services/hrms/scope';
 import {
   CODE_PREFIX_KEY, codePrefixBody, departmentCreate, departmentUpdate, designationCreate, designationUpdate, documentCreate, documentUpdate,
@@ -108,109 +108,117 @@ const idParam = (req: Request, name = 'id') => {
 const body = (req: Request) => req.body ?? {};
 
 // ── bootstrap ───────────────────────────────────────────────────────────────
-router.get('/bootstrap', asyncHandler(async (req: Request, res: Response) => res.json(await bootstrap(scopeOf(req)))));
+// NOTE: the bootstrap payload still spans HRMS areas, so a client holding only some of them receives more of
+// their OWN org's data here than their grants strictly cover. It never crosses an org — that is what
+// requireHrmsAccess guarantees — but filtering this payload per granted area is still to do.
+router.get('/bootstrap', requireHrmsModule('hrms_core'), asyncHandler(async (req: Request, res: Response) => res.json(await bootstrap(scopeOf(req)))));
 
 // ── payroll (phase 2) ───────────────────────────────────────────────────────
 // Same gate, scope, headers, limits, response wrapper and error handler as everything above and below.
-router.use('/payroll', payrollRoutes);
+router.use('/payroll', requireHrmsModule('hrms_payroll'), payrollRoutes);
 
 // ── time & leave (phase 3) ──────────────────────────────────────────────────
-router.use('/time', timeRoutes);
+router.use('/time', requireHrmsModule('hrms_time'), timeRoutes);
 
 // ── lifecycle + letters (phase 4) ───────────────────────────────────────────
-router.use('/lifecycle', lifecycleRoutes);
+router.use('/lifecycle', requireHrmsModule('hrms_lifecycle'), lifecycleRoutes);
 
 // ── privacy/DPDP + compliance (phase 5) ─────────────────────────────────────
 // The existing GET /access-log (below) is the server access log the Live Privacy page's Access tab reads; it is unchanged.
-router.use('/privacy', privacyRoutes);
+router.use('/privacy', requireHrmsModule('hrms_privacy'), privacyRoutes);
 
 // ── asset register (phase 6) ─────────────────────────────────────────────────
-router.use('/assets', assetsRoutes);
+router.use('/assets', requireHrmsModule('hrms_assets'), assetsRoutes);
 
 // ── benefits (phase 7) ────────────────────────────────────────────────────────
-router.use('/benefits', benefitsRoutes);
+router.use('/benefits', requireHrmsModule('hrms_benefits'), benefitsRoutes);
 
 // ── compensation: pay bands + merit cycle (phase 8) ───────────────────────────
-router.use('/compensation', compensationRoutes);
+router.use('/compensation', requireHrmsModule('hrms_compensation'), compensationRoutes);
 
 // ── timesheets: projects, weekly sheets, limits (phase 9) ─────────────────────
-router.use('/timesheets', timesheetsRoutes);
+router.use('/timesheets', requireHrmsModule('hrms_timesheets'), timesheetsRoutes);
 
 // ── learning: courses, assignments, quizzes, certificates (phase 10) ──────────
-router.use('/learning', learningRoutes);
+router.use('/learning', requireHrmsModule('hrms_learning'), learningRoutes);
 
 // ── engagement: pulses, anonymous responses, recognition, exit interviews (phase 11) ──
-router.use('/engagement', engagementRoutes);
+router.use('/engagement', requireHrmsModule('hrms_engagement'), engagementRoutes);
 
 // ── talent: skills, succession bench, 9-box (phase 12) ────────────────────────
-router.use('/talent', talentRoutes);
+router.use('/talent', requireHrmsModule('hrms_talent'), talentRoutes);
 
 // ── recruitment: openings, candidates, scorecards, offers (phase 13) ──────────
-router.use('/recruitment', recruitmentRoutes);
+router.use('/recruitment', requireHrmsModule('hrms_recruitment'), recruitmentRoutes);
 
 // ── performance: cycle, goals, reviews, 360, calibration, 1:1s (phase 14) ─────
-router.use('/performance', performanceRoutes);
+router.use('/performance', requireHrmsModule('hrms_performance'), performanceRoutes);
 
 // ── workforce planning: the headcount plan, average CTC, scenarios (phase 15) ─
-router.use('/planning', planningRoutes);
+router.use('/planning', requireHrmsModule('hrms_planning'), planningRoutes);
 
 // ── contract labour: contractors, workers, proofs, invoice decisions (phase 16) ─
-router.use('/contract', contractRoutes);
+router.use('/contract', requireHrmsModule('hrms_contract'), contractRoutes);
 
 // ── wage access: the policy, the requests, the advance an approval creates (phase 17) ─
-router.use('/wage', wageRoutes);
+router.use('/wage', requireHrmsModule('hrms_wage'), wageRoutes);
 
 // ── verified onboarding: the pre-joining checks, their consents and the clearance (phase 18).
 // The RECORD is real; the external checks are SIMULATED and every response says so. See
 // services/hrms/verify/provider.ts for the seam a verification vendor drops into.
-router.use('/verify', verifyRoutes);
+router.use('/verify', requireHrmsModule('hrms_verify'), verifyRoutes);
 
 // ── site kiosk: devices, PINs, the gate board, exceptions and corrections (phase 19).
 // The PUNCH itself is NOT here: a tablet at a gate cannot be the master admin, so it is a separate
 // device-authenticated route at /api/v1/kiosk (routes/kiosk-public.routes.ts), mounted before the auth gate.
-router.use('/kiosk', kioskRoutes);
+router.use('/kiosk', requireHrmsModule('hrms_kiosk'), kioskRoutes);
 
 // ── the HRMS ↔ field-force identity link: which employee record an app login IS.
 // Nothing is linked automatically — a wrong link shows one person another person's salary — so this SUGGESTS and a
 // human confirms. It is also the path that brings existing logins across as employee records.
-router.use('/identity', identityRoutes);
+router.use('/identity', requireHrmsModule('hrms_identity'), identityRoutes);
 
 // ── the HRMS ↔ field-force attendance bridge (phase 21): field force stays the capture surface, HRMS DERIVES the
 // monthly figures payroll pays on, and a human accepts them. A working day nobody recorded is not evidence of
 // absence, so the derivation refuses to guess and the accept step makes someone decide.
-router.use('/bridge', bridgeRoutes);
+router.use('/bridge', requireHrmsModule('hrms_bridge'), bridgeRoutes);
 
 // ── pay-run checks (phase 20): the questions somebody about to freeze a run would want answered. They never change a
 // payslip and never block a run — a finding is a question for a person, with the numbers it rests on.
-router.use('/paychecks', paychecksRoutes);
+router.use('/paychecks', requireHrmsModule('hrms_paychecks'), paychecksRoutes);
 
 // ── fieldpay (phase 22): the field rep's monthly incentive — marginal bands on revenue attainment, the SECOND of the
 // three incentive engines, stored with the slab engine's versioning so a rate change never re-prices a past month.
-router.use('/fieldpay', fieldpayRoutes);
+router.use('/fieldpay', requireHrmsModule('hrms_fieldpay'), fieldpayRoutes);
 
 // ── the monitoring ledger (phase 23): what the company does to watch how work is done, on what basis, for how long,
 // visible to whom. The record an employee is entitled to read, so it belongs here rather than in a browser's local
 // storage. Status moves only through named acts, each logged; a blocked practice cannot be switched on; nothing in
 // it ranks or scores a person.
-router.use('/monitoring', monitoringRoutes);
+router.use('/monitoring', requireHrmsModule('hrms_monitoring'), monitoringRoutes);
 
 // ── what-if scenarios (phase 24): an increment, a hiring plan, a structure change or a hypothetical statutory
 // ceiling, put to the SAME engine real payroll runs on, over this org's own people. Saved scenarios store the
 // QUESTION only — every figure is derived on read, so reopening one next quarter asks about the company as it
 // stands then. A hypothetical ceiling travels as a parameter and is never written to the rules tables.
-router.use('/simulate', simulateRoutes);
+router.use('/simulate', requireHrmsModule('hrms_simulate'), simulateRoutes);
 
 // ── the rule radar (phase 24): statutory changes and what each does to THIS company's people, computed from its own
 // payroll on read. An item resting on a figure the rules tables hold as a preview value rather than a notification
 // is marked unactionable, left out of the upcoming count, and refused as the basis for a dated compliance task.
-router.use('/radar', radarRoutes);
+router.use('/radar', requireHrmsModule('hrms_radar'), radarRoutes);
 
 // ── leave, unified on HRMS (phase 25): leave existed twice — field force owns the apply/approve FLOW, HRMS owns the
 // ENTITLEMENT that payroll's paid-leave figure rests on, and an approved leave in the app never moved it. Same
 // settlement as the attendance bridge: field force stays the capture surface, HRMS derives, a human accepts. Accept
 // is refused while any field-force leave type has no HRMS entitlement set, because those days are leave nobody has
 // decided the meaning of.
-router.use('/leave-bridge', leaveBridgeRoutes);
+router.use('/leave-bridge', requireHrmsModule('hrms_leave_bridge'), leaveBridgeRoutes);
+
+// Anything that reaches here matched no sub-router above, so it is the base router's own surface — employees,
+// the organisation tree, HR reports. Express runs middleware in order, which is why one line covers them all
+// without touching the per-area mounts that already passed their own gate.
+router.use(requireHrmsModule('hrms_core'));
 
 // ── organisation structure ──────────────────────────────────────────────────
 const MASTER_ROUTES: Array<{ path: string; kind: MasterKind; create: Parameters<typeof parse>[0]; update: Parameters<typeof parse>[0] }> = [

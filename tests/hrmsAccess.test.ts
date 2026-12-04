@@ -1,7 +1,8 @@
 /**
- * Who may use HRMS: the master admin as themselves. Not another admin, not the master while viewing as someone,
- * not a client that was granted a module. Checked on the middleware and, end to end, on the mounted router (a refused
- * call must not reach the database).
+ * Who may use HRMS: the master admin as themselves, and nobody else by default — not another admin, and not the
+ * master while viewing as someone. A client reaches HRMS only through an `hrms_<area>` grant in an organisation
+ * of their own, which tests/hrmsClientAccess.test.ts covers. Checked on the middleware and, end to end, on the
+ * mounted router (a refused call must not reach the database).
  */
 import express from 'express';
 import request from 'supertest';
@@ -22,45 +23,48 @@ const { __mock } = require('../src/lib/supabase') as { __mock: ReturnType<typeof
 const ORG = '00000000-0000-4000-8000-0000000000aa';
 const MASTER = { id: '33333333-3333-4333-8333-333333333333', org_id: ORG, email: 's@kinematicapp.com', name: 'Master', role: 'super_admin' };
 
-function runMiddleware(user: unknown): { status?: number; code?: string; passed: boolean } {
+async function runMiddleware(user: unknown): Promise<{ status?: number; code?: string; passed: boolean }> {
   let out: { status?: number; code?: string; passed: boolean } = { passed: false };
-  requireHrmsAccess({ user } as never, {} as never, ((err?: { statusCode?: number; code?: string }) => {
+  // Async since HRMS became grantable: a client's request also checks that their org holds only their client.
+  await requireHrmsAccess({ user } as never, {} as never, ((err?: { statusCode?: number; code?: string }) => {
     out = err ? { status: err.statusCode, code: err.code, passed: false } : { passed: true };
   }) as never);
   return out;
 }
 
 describe('requireHrmsAccess', () => {
-  it('lets the master admin through, whatever the case of the email', () => {
-    expect(runMiddleware(MASTER).passed).toBe(true);
-    expect(runMiddleware({ ...MASTER, email: 'S@KinematicApp.com' }).passed).toBe(true);
+  it('lets the master admin through, whatever the case of the email', async () => {
+    expect((await runMiddleware(MASTER)).passed).toBe(true);
+    expect((await runMiddleware({ ...MASTER, email: 'S@KinematicApp.com' })).passed).toBe(true);
   });
 
-  it('answers 401 with no user', () => {
-    expect(runMiddleware(undefined)).toMatchObject({ status: 401, passed: false });
+  it('answers 401 with no user', async () => {
+    expect(await runMiddleware(undefined)).toMatchObject({ status: 401, passed: false });
   });
 
-  it('refuses every other account with 403, whatever its role', () => {
+  it('refuses every other account with 403, whatever its role', async () => {
     for (const role of ['super_admin', 'admin', 'main_admin', 'client', 'hr']) {
-      expect(runMiddleware({ ...MASTER, email: 'someone@example.com', role })).toMatchObject({ status: 403, code: 'FORBIDDEN', passed: false });
+      expect(await runMiddleware({ ...MASTER, email: 'someone@example.com', role })).toMatchObject({ status: 403, code: 'FORBIDDEN', passed: false });
     }
   });
 
-  it('refuses a client that was granted modules: there is no sharing for HRMS', () => {
-    expect(runMiddleware({ id: 'u', org_id: ORG, email: 'ops@client.com', role: 'admin', client_id: 'c1', enabled_modules: ['finance', 'hrms'] })).toMatchObject({ status: 403 });
+  it('refuses a client granted unrelated modules, and the legacy bare `hrms` id', async () => {
+    // HRMS IS grantable to a client now, but only through an `hrms_<area>` module and only while their org
+    // holds one client — see tests/hrmsClientAccess.test.ts. Neither holds here: 'hrms' is not an area id.
+    expect(await runMiddleware({ id: 'u', org_id: ORG, email: 'ops@client.com', role: 'admin', client_id: 'c1', enabled_modules: ['finance', 'hrms'] })).toMatchObject({ status: 403 });
   });
 
-  it('refuses the master admin while impersonating a user (Finance would allow it; HRMS must not)', () => {
+  it('refuses the master admin while impersonating a user (Finance would allow it; HRMS must not)', async () => {
     // The impersonation overlay swaps in the target's identity and keeps the master's on impersonated_by.
     const viewingAs = { id: 'target', org_id: ORG, email: 'rep@client.com', role: 'admin', impersonated_by: { id: MASTER.id, email: MASTER.email } };
-    expect(runMiddleware(viewingAs)).toMatchObject({ status: 403, passed: false });
+    expect(await runMiddleware(viewingAs)).toMatchObject({ status: 403, passed: false });
     // Even if the overlay somehow kept the master's own email, the marker alone is enough.
-    expect(runMiddleware({ ...MASTER, impersonated_by: { id: MASTER.id, email: MASTER.email } })).toMatchObject({ status: 403 });
+    expect(await runMiddleware({ ...MASTER, impersonated_by: { id: MASTER.id, email: MASTER.email } })).toMatchObject({ status: 403 });
   });
 
-  it('refuses the master admin acting as another organisation through X-Org-Id', () => {
+  it('refuses the master admin acting as another organisation through X-Org-Id', async () => {
     // maybeImpersonate swaps org_id on a clone and marks it acting_as_org; without the marker HRMS would read that org's people.
-    expect(runMiddleware({ ...MASTER, org_id: 'another-org', acting_as_org: true })).toMatchObject({ status: 403, passed: false });
+    expect(await runMiddleware({ ...MASTER, org_id: 'another-org', acting_as_org: true })).toMatchObject({ status: 403, passed: false });
   });
 });
 
