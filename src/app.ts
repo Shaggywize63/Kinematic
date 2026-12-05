@@ -61,6 +61,7 @@ import integrationsPublicRoutes  from './routes/integrations-public.routes';
 import distIntegrationsRoutes    from './routes/distribution/integrations.routes';
 import tallyAgentPublicRoutes    from './routes/tally-agent-public.routes';
 import capturePublicRoutes       from './routes/distribution/capture-public.routes';
+import kioskPublicRoutes        from './routes/kiosk-public.routes';
 import distCaptureAdminRoutes    from './routes/distribution/capture-admin.routes';
 import kiniPublicRoutes          from './routes/kini-public.routes';
 import supportPublicRoutes       from './routes/support-public.routes';
@@ -126,6 +127,7 @@ import crmRoutes               from './routes/crm.routes';
 import financeRoutes           from './routes/finance.routes';
 import financePublicRoutes     from './routes/finance-public.routes';
 import hrmsRoutes              from './routes/hrms.routes';
+import hrmsSelfRoutes          from './routes/hrmsSelf.routes';
 import whatsappWebhookPublicRoutes from './routes/crm/whatsapp-webhook-public.routes';
 import oauthRoutes             from './routes/oauth.routes';
 import { authorizationServerMetadata } from './controllers/oauth.controller';
@@ -467,6 +469,17 @@ app.use(`${V1}/integrations/tally`, tallyAgentPublicRoutes);
 // Per-IP rate-limited in the router. Mounted BEFORE the requireAuth catch-all.
 app.use(`${V1}/distribution/capture`, capturePublicRoutes);
 
+// ── Site-kiosk punch (NO user JWT) ───────────────────────────────────
+// A shared tablet at a factory gate cannot sign in as the master admin. It
+// authenticates with a per-device token in X-Kiosk-Token (32 random bytes,
+// stored only as a SHA-256 hash) and the worker's own four-digit PIN (stored
+// only as a salted scrypt hash). The token also carries the tenant and the
+// site, so no header can punch into another company's attendance; the time and
+// the verdict are the server's, never the tablet's. Per-IP rate-limited in the
+// router, with a per-person lockout in the database. Mounted BEFORE the
+// requireAuth catch-all.
+app.use(`${V1}/kiosk`, kioskPublicRoutes);
+
 // ── Public KINI website-chatbot ingestion (NO user JWT) ──────────────
 // The marketing website's kini-chat.php proxy POSTs each conversation
 // turn here to store the transcript + create a lead. Authenticated by a
@@ -618,7 +631,10 @@ app.use(`${V1}/users`,         requireAuth, requireModule('users'), usersRoutes)
 app.use(`${V1}/zones`,         requireAuth, enforceCityScope, zonesRoutes);
 app.use('/api/v1/candidates',  requireAuth, candidatesRouter);
 app.use(`${V1}/roles`,         requireAuth, rolesRoutes);
-app.use(`${V1}/incentives`,    requireAuth, incentiveRoutes);
+// Daily unit-slab incentive. Module-gated like every other SKU: a client
+// without `crm_incentives` gets a 403 rather than an empty plan, so the
+// entitlement is the single switch for the feature on web and in the apps.
+app.use(`${V1}/incentives`,    requireAuth, requireModule('crm_incentives'), incentiveRoutes);
 app.use('/api/v1/ai',          requireAuth, aiRouter);
 app.use(`${V1}/activity-mappings`, requireAuth, activityMappingRoutes);
 app.use(`${V1}/clients`,           requireAuth, clientRoutes);
@@ -748,6 +764,17 @@ app.use(`${V1}/crm`, requireAuth, crmRoutes);
 app.use(`${V1}/finance`, requireAuth, financeRoutes);
 // HRMS (organisation + people): master admin only, never while impersonating. Gate lives in the router (requireHrmsAccess).
 app.use(`${V1}/hrms`, requireAuth, hrmsRoutes);
+
+// ── HRMS self-service: what a person may see about THEMSELVES ────────
+// Deliberately NOT under /hrms, which is master-admin only (hrmsAccess) because
+// it holds PANs, bank accounts and salaries for the whole company. A field rep
+// is not an admin and must never be made one to see their own payslip, so this
+// is a separate mount behind requireAuth alone, with its own tighter rule: the
+// person is resolved from the TOKEN through the identity link, never from a
+// parameter, so there is no id anywhere here that could read a colleague's pay.
+// PAN and bank come back masked even to their owner, and only a frozen or paid
+// payslip is visible. This is the surface the iOS and Android apps consume.
+app.use(`${V1}/my/hrms`, requireAuth, hrmsSelfRoutes);
 
 // ── KINI agentic v2 (flag-gated; legacy /crm/ai/chat untouched) ─────────────
 // Per-tenant rollout is controlled by org_settings(key='kini_agentic_v2'),

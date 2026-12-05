@@ -32,8 +32,14 @@ Everything runs in AWS account `023620758744`, region `ap-south-1`, ECS cluster 
 - The backend reaches them via env `KINEMATIC_SUPABASE_URL` (Kinematic) and `SUPABASE_URL` (Tata).
 - Postgres is RDS `kinematic-mumbai-test` (Postgres 17, **database `kinematic`** for the Kinematic tenant,
   master user `kinematic_admin` with an AWS-managed secret `rds!db-…`). It is named "test" but is the live
-  Kinematic database. The Tata tenant's database location has not been verified here — check the
-  `kinematic-supabase-tata` task definition's `DATABASE_URL` secret reference before touching it.
+  Kinematic database. **The Tata tenant is database `tata` on the SAME instance** (verified 3 Dec 2026), and its
+  tables are owned by `kinematic_admin` too — so DDL on either tenant uses the one `rds!db-…` master secret, with
+  only `-d kinematic` / `-d tata` differing.
+- The Tata DSN in `kinematic/supabase-selfhost/tata-jwt-…` (`PGRST_DB_URI`) connects as **`authenticator`**, which
+  cannot do DDL ("must be owner of table"). Two traps come with it: it is **keyword/value** form
+  (`host=… dbname=… password=…`), not a URL, so URL-shaped parsing silently yields the whole string — and a value
+  containing `=` passed to `psql -d` is read as a conninfo string, so you connect as `authenticator` while believing
+  you are the master. For DDL, name the database explicitly with `-d tata` and do not touch that DSN.
 - The RDS instance is private (not publicly accessible). The **Supabase MCP connector cannot reach any of
   this** (it only sees supabase.com projects) — do not try it; the old project ids
   (`clldjlojtmrrpozydqxk`, `lnvxqjqfsxvtjvbzphou`) are stale.
@@ -104,6 +110,12 @@ total, and `eligible_scopes` (against the user's org-role `data_scope`) decides
 which tier earns — that is how "referral is an ASM benefit, not the Operation
 Head's" is configured rather than compiled in.
 
+The two SKUs are separate modules and must not be confused: the unit-slab one
+is **`crm_incentives`** (package `crm`) and the distribution one is
+**`distribution_incentives`** (package `distribution`). `/api/v1/incentives` is
+mounted behind `requireModule('crm_incentives')`, so a client without the SKU
+gets a 403 rather than an empty plan — the entitlement is the single switch.
+
 Plans are rows in `incentive_slab_plans` (see `migrations/`), per client, so a
 tenant's numbers are never in code. Figures are **derived from won deals on
 read** (`services/incentive/salesIncentive.service.ts`), which is what makes
@@ -113,6 +125,20 @@ from `crm_deal_line_items.quantity` for the plan's product, attributed to the
 deal's `owner_id`, dated by `actual_close_date` (falling back to `close_date`);
 a won deal with neither is surfaced as `undatedWonDeals` rather than silently
 dropped.
+
+**A plan has VERSIONS, and a version in effect is history.** Because a day's
+figure is derived on read from the version in force on that date, editing live
+rates would re-price days reps were already shown. So a rate change is a NEW
+row with its own `effective_from`; the resolver takes the newest row not in the
+future, and earlier days keep resolving to the row that was in force then. The
+unique index allows one version per (org, client, kind, product, **day**) —
+*not* one active version, which is what the first migration had and what made
+editing destructive. `services/incentive/slabPlanAdmin.service.ts` enforces the
+rest: a future-dated version edits freely, one already in effect is refused
+unless the caller passes `allowRetroactive`, and removing a live version is
+refused outright (add a zero-rate version instead). Admin routes are
+`/api/v1/incentives/plans` behind `requireRole('admin','super_admin')`; the web
+editor is CRM Settings -> Incentive Plans.
 
 ## Build / check
 - `npx tsc --noEmit`.

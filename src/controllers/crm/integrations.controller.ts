@@ -38,6 +38,7 @@ import { zohoProvider } from '../../services/crm/integrations/providers/zoho';
 import { salesforceProvider } from '../../services/crm/integrations/providers/salesforce';
 import { emailInboundProvider } from '../../services/crm/integrations/providers/emailInbound';
 import { ivrMissedCallProvider } from '../../services/crm/integrations/providers/ivrMissedCall';
+import { indiamartProvider } from '../../services/crm/integrations/providers/indiamart';
 import type { ProviderId, IntegrationRow } from '../../services/crm/integrations/providers/types';
 import { ingestCallRecording } from '../../services/crm/ai/callRecordingIngest.service';
 import { deriveCallKey, claimForIngest, markIngested, markCallStatus } from '../../services/crm/ai/telephonyCallLog.service';
@@ -54,13 +55,18 @@ const PROVIDER_LABEL: Record<ProviderId, string> = {
   email_inbound:   'Inbound Email',
   ivr_missed_call: 'IVR / Missed Call',
   call_recording:  'Call Recording (Call Insights)',
+  indiamart:       'IndiaMART',
 };
 
 // All v1 providers are push-mode: an external system POSTs leads to our
 // webhook URL with `?key=<webhook_secret>`. OAuth / pull-mode (Zoho's
 // native API polling, Salesforce's REST sync) can come later as a
 // power-user upgrade — the webhook path covers 90% of real-world setups.
-const PUSH_PROVIDERS: ProviderId[] = ['web_form', 'generic_webhook', 'meta_lead_ads', 'google_ads', 'zoho', 'salesforce', 'email_inbound', 'ivr_missed_call', 'call_recording'];
+// NOTE on indiamart: it is BOTH a push and a pull provider. It belongs here
+// because it needs a webhook_secret minted for its real-time Push API listener
+// URL; its Pull API half additionally reads a glusr_crm_key from the vault and
+// runs on the 5-minute scheduler (see services/crm/integrations/indiamartPull.service.ts).
+const PUSH_PROVIDERS: ProviderId[] = ['web_form', 'generic_webhook', 'meta_lead_ads', 'google_ads', 'zoho', 'salesforce', 'email_inbound', 'ivr_missed_call', 'call_recording', 'indiamart'];
 
 function getProvider(id: ProviderId) {
   if (id === 'web_form')        return webFormProvider;
@@ -71,6 +77,7 @@ function getProvider(id: ProviderId) {
   if (id === 'salesforce')      return salesforceProvider;
   if (id === 'email_inbound')   return emailInboundProvider;
   if (id === 'ivr_missed_call') return ivrMissedCallProvider;
+  if (id === 'indiamart')       return indiamartProvider;
   return null;
 }
 
@@ -356,7 +363,7 @@ export const testIntegration = asyncHandler<AuthRequest>(async (req, res) => {
 
 // ── Public webhook handler ──────────────────────────────────────────────
 
-async function logInboundEvent(
+export async function logInboundEvent(
   integration_id: string,
   org_id: string,
   provider: string,
@@ -371,7 +378,7 @@ async function logInboundEvent(
   return data?.id ?? '';
 }
 
-async function finishEvent(
+export async function finishEvent(
   event_id: string,
   result: { lead_id?: string; was_dedup?: boolean; error?: string },
 ) {
@@ -384,7 +391,7 @@ async function finishEvent(
   }).eq('id', event_id);
 }
 
-async function bumpIntegrationCounters(integration_id: string, errored: boolean, errorMsg?: string) {
+export async function bumpIntegrationCounters(integration_id: string, errored: boolean, errorMsg?: string) {
   // Single-row increment via RPC would be cleaner; for v1 we read-modify-write
   // because the counter is informational, not a constraint.
   const { data } = await supabaseAdmin.from('crm_lead_source_integrations')
@@ -545,7 +552,7 @@ export const inboundWebhook = asyncHandler<Request>(async (req, res) => {
  * entry points call this after their own signature/secret check and
  * provider.normalize(...).
  */
-async function processInboundLeads(
+export async function processInboundLeads(
   integration: IntegrationRow,
   providerId: ProviderId,
   normalized: NormalizedLead[],

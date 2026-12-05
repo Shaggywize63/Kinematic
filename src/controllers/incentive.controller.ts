@@ -13,7 +13,7 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '../lib/supabase';
 import { AuthRequest } from '../types';
-import { asyncHandler, ok, badRequest, forbidden } from '../utils';
+import { asyncHandler, ok, badRequest, forbidden, isUUID } from '../utils';
 import { istDate } from '../services/crm/targetEntries.service';
 import {
   activeSlabPlan,
@@ -23,6 +23,13 @@ import {
   unitsWonOn,
   type SlabPlanRow,
 } from '../services/incentive/salesIncentive.service';
+import {
+  createPlanVersion,
+  deactivatePlanVersion,
+  listPlanVersions,
+  planInputSchema,
+  updatePlanVersion,
+} from '../services/incentive/slabPlanAdmin.service';
 import { outcomeFor, referralOutcome } from '../services/incentive/slabEngine';
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD');
@@ -201,4 +208,78 @@ export const getSlabPlans = asyncHandler<AuthRequest>(async (req, res) => {
     };
 
   return ok(res, { date: d.day, direct: shape(direct), referral: shape(referral) });
+});
+
+// ── Admin: editing the plans ────────────────────────────────────────────────
+//
+// Routed behind requireRole('admin','super_admin'). The service is where the
+// "a version in effect is history" rule lives; these handlers only translate
+// it into status codes and messages.
+
+/** GET /api/v1/incentives/plans — every version, newest first, per kind. */
+export const listPlans = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  const result = await listPlanVersions(user.org_id, user.client_id ?? null);
+  if ('error' in result) return badRequest(res, result.error);
+  return ok(res, { versions: result.versions, today: istDate() });
+});
+
+/** POST /api/v1/incentives/plans — a new version: "these rates, from this date". */
+export const createPlan = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  const parsed = planInputSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, parsed.error.issues[0]!.message);
+
+  const result = await createPlanVersion({
+    orgId: user.org_id,
+    clientId: user.client_id ?? null,
+    userId: user.id,
+    input: parsed.data,
+  });
+  if (result.error) return badRequest(res, result.error);
+  return ok(res, { version: result.version, retroactive_from: result.retroactiveFrom ?? null });
+});
+
+/**
+ * PATCH /api/v1/incentives/plans/:id
+ *
+ * A future-dated version edits freely. One already in effect is refused unless
+ * the body carries `allow_retroactive: true`, because saving it re-prices days
+ * people have already been shown.
+ */
+export const updatePlan = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  const { id } = req.params as { id: string };
+  if (!isUUID(id)) return badRequest(res, 'A plan version id is required');
+
+  const parsed = planInputSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, parsed.error.issues[0]!.message);
+
+  const result = await updatePlanVersion({
+    orgId: user.org_id,
+    clientId: user.client_id ?? null,
+    userId: user.id,
+    id,
+    input: parsed.data,
+    allowRetroactive: (req.body as Record<string, unknown>)?.allow_retroactive === true,
+  });
+  if (result.error) return badRequest(res, result.error);
+  return ok(res, { version: result.version, retroactive_from: result.retroactiveFrom ?? null });
+});
+
+/** DELETE /api/v1/incentives/plans/:id — deactivate (same retroactive guard). */
+export const deletePlan = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  const { id } = req.params as { id: string };
+  if (!isUUID(id)) return badRequest(res, 'A plan version id is required');
+
+  const result = await deactivatePlanVersion({
+    orgId: user.org_id,
+    clientId: user.client_id ?? null,
+    userId: user.id,
+    id,
+    allowRetroactive: String((req.query as Record<string, string>).allow_retroactive) === 'true',
+  });
+  if (result.error) return badRequest(res, result.error);
+  return ok(res, { version: result.version, retroactive_from: result.retroactiveFrom ?? null });
 });

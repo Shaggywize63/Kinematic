@@ -29,6 +29,7 @@ import {
 } from '../services/integrations/googleCalendar.service';
 import { PlanogramService } from '../services/planogram.service';
 import { runAutoReplenishment, runAutoReplenishmentAllProjects } from '../services/distribution/replenishment.service';
+import { runIndiamartPull } from '../services/crm/integrations/indiamartPull.service';
 import { runWithProject, isKnownProject, fallbackProjectKey, knownProjectKeys } from '../lib/projects';
 import {
   recomputeWinProbabilities,
@@ -662,6 +663,36 @@ async function runForRequestedProjects<T>(
   const result = await runWithProject(project, fn);
   return { project, result };
 }
+
+/**
+ * POST /api/v1/cron/indiamart-pull
+ *
+ * Pull IndiaMART's Lead Manager Pull API for every active IndiaMART
+ * integration and ingest new enquiries as CRM leads. The real-time path is the
+ * Push API webhook; this is the backfill + safety net (see
+ * services/crm/integrations/indiamartPull.service.ts for why both exist).
+ *
+ * Schedule every 5 minutes. It is ALSO run in-process by server.ts, and both
+ * are safe to overlap: the service enforces IndiaMART's own 5-minute-per-key
+ * floor from a persisted timestamp, and re-delivered leads are filtered on
+ * UNIQUE_QUERY_ID before ingestion.
+ *
+ * MULTI-TENANT: integrations live in each project's own DB, so drive both
+ * tenants with { all_projects: true }. Body: { all_projects?, project?, force? }.
+ * `force` bypasses the 5-minute floor — use it only for a one-off backfill;
+ * more than 5 hits a minute gets the customer's IndiaMART key blocked for 15
+ * minutes.
+ */
+router.post('/indiamart-pull', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string; force?: boolean };
+    const result = await runForRequestedProjects(body, () => runIndiamartPull({ force: body.force === true }));
+    res.json({ success: true, data: result });
+  } catch (e: any) {
+    logger.error(`[cron] indiamart-pull failed: ${e?.message || e}`);
+    res.status(500).json({ success: false, error: String(e?.message || e) });
+  }
+});
 
 /**
  * POST /api/v1/cron/recompute-win-prob   (ported from edge crm-recompute-win-prob)

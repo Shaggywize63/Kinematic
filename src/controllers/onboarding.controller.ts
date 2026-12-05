@@ -20,6 +20,7 @@ import type { AuthRequest } from '../types';
 import { asyncHandler, ok, badRequest } from '../utils';
 import {
   getState, saveAnswers, markApplied, completeOnboarding, skipOnboarding, listForOperator, startForClient,
+  answersForOperator,
 } from '../services/onboarding/onboarding.service';
 import { draftLeadForm, draftForms } from '../services/onboarding/onboardingDraft';
 import { ACTIVITY_IDS } from '../services/onboarding/onboardingModel';
@@ -80,6 +81,11 @@ export const draft = asyncHandler(async (req: AuthRequest, res: Response) => {
 
 export const operatorList = asyncHandler(async (req: AuthRequest, res: Response) => {
   ok(res, { clients: await listForOperator(req.user!) });
+});
+
+/** What one client chose during setup, for the Kinematic team. Operator-only; see answersForOperator. */
+export const operatorAnswers = asyncHandler(async (req: AuthRequest, res: Response) => {
+  ok(res, await answersForOperator(req.user!, String(req.params.id ?? '')));
 });
 
 export const operatorStart = asyncHandler(async (req: AuthRequest, res: Response) => {

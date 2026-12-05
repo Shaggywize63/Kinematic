@@ -47,10 +47,21 @@ export async function gatherRepContext(
 
   // Pending, dated activities. Rep view: owned by OR assigned to the rep.
   // Team view: every open dated activity in the client.
+  //
+  // WHAT "PENDING" HAS TO MEAN, and why `completed_at IS NULL` alone was not enough. A task is closed by its
+  // STATUS as well as by a stamp: the apps send `status: 'completed'` with a `completed_at`, but a task closed on
+  // the web, imported, or CANCELLED can carry a closing status with NO stamp — and a cancelled task was never
+  // "overdue" in the first place. On the stamp alone, each of those was counted every day and named in
+  // `overdue_subjects`, so the briefing kept reporting a task somebody had already closed. This is a DAILY digest
+  // with per-day dedup, so unlike the reminder services there was nothing to stop it repeating forever.
+  // The status list is the one dispatchUpcomingActivityReminders already uses, so the two cannot disagree about
+  // what is still open. `deleted_at` was missing too: a soft-deleted activity was also still being counted.
   let aq = supabaseAdmin.from('crm_activities')
     .select('subject, due_at')
     .eq('org_id', org_id)
+    .is('deleted_at', null)
     .is('completed_at', null)
+    .not('status', 'in', '(done,cancelled,completed)')
     .not('due_at', 'is', null);
   if (!teamWide && UUID_RE.test(user_id)) aq = aq.or(`owner_id.eq.${user_id},assigned_to.eq.${user_id}`);
   if (client_id) aq = aq.eq('client_id', client_id);
@@ -194,11 +205,15 @@ export async function runDailyBriefings(limit = 500): Promise<{ checked: number;
   const normalIds = new Set<string>();  // own leads / have activities → personal (rep) summary
   const forcedIds = new Set<string>();  // configured recipients → always briefed
 
-  // 1) People with a pending activity due by end of today.
+  // 1) People with a pending activity due by end of today. Same definition of "pending" as gatherRepContext
+  //    above — a closing status, a cancellation or a soft delete all mean there is nothing to brief about, so
+  //    somebody whose only remaining task was closed is no longer pulled into the briefing at all.
   const { data: actRows } = await supabaseAdmin
     .from('crm_activities')
     .select('assigned_to, owner_id')
+    .is('deleted_at', null)
     .is('completed_at', null)
+    .not('status', 'in', '(done,cancelled,completed)')
     .not('due_at', 'is', null)
     .lte('due_at', end)
     .limit(10000);

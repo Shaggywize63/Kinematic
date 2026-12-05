@@ -23,8 +23,11 @@ jest.mock('../src/lib/projects', () => {
   };
 });
 
-import { addClientAdmin, getClientAdmins, updateClientAdmin } from '../src/controllers/client.controller';
-import { parseNewClientAdmin, seatProblem } from '../src/services/clientAdmins.service';
+import {
+  addClientAdmin, getClientAdmins, updateClientAdmin,
+  getClientAdminCandidates, addClientAdminFromUser, demoteClientAdminRole,
+} from '../src/controllers/client.controller';
+import { parseNewClientAdmin, seatProblem, isDemotableRole, DEMOTABLE_ROLES } from '../src/services/clientAdmins.service';
 
 const supa = () => (global as any).__supa;
 const remote = () => (global as any).__remote;
@@ -302,5 +305,171 @@ describe('PATCH /clients/:id/admins/:userId', () => {
   it('400s when is_active is not a boolean', async () => {
     const { status } = await call(updateClientAdmin, { params: { id: CLIENT, userId: OTHER_ADMIN }, body: { is_active: 'no' } });
     expect(status).toBe(400);
+  });
+});
+
+// ── Promoting someone who already has a login ───────────────────────────────────────────────────────
+//
+// The gap this closes: createClientAdmin makes a NEW sign-in account and refuses an email that already
+// has one, so an existing supervisor or field executive could not be made an admin without inventing
+// them a second address.
+//
+// The rule that matters most here is who is NOT offered. A login bound to another client must never
+// appear and must never be promotable, because promoting it would re-bind that person and hand this
+// client an account that was somebody else's.
+
+const CANDIDATE = '55555555-5555-4555-8555-555555555555';
+const OTHER_CLIENTS_USER = '66666666-6666-4666-8666-666666666666';
+// Real UUIDs, because isUUID() guards every one of these endpoints before any rule runs — an id like
+// 'u-already' 404s on its shape and never reaches the rule the test means to check.
+const UNBOUND = '77777777-7777-4777-8777-777777777777';
+const ALREADY_ADMIN = '88888888-8888-4888-8888-888888888888';
+const SWITCHED_OFF = '99999999-9999-4999-8999-999999999999';
+const SELF = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+/** Rows the client's org holds, as PostgREST would answer the candidates query. */
+const ORG_USERS = [
+  { id: CANDIDATE, org_id: 'org-client', client_id: CLIENT, name: 'Suraj Pathak', email: 'suraj@client.co', mobile: '9000000001', role: 'supervisor', is_active: true },
+  { id: UNBOUND, org_id: 'org-client', client_id: null, name: 'Unbound Ops', email: 'ops2@client.co', mobile: null, role: 'executive', is_active: true },
+  { id: OTHER_CLIENTS_USER, org_id: 'org-client', client_id: REMOTE_CLIENT, name: 'Someone Else', email: 'them@other.co', mobile: null, role: 'supervisor', is_active: true },
+  { id: ALREADY_ADMIN, org_id: 'org-client', client_id: CLIENT, name: 'Existing Admin', email: 'admin@client.co', mobile: null, role: 'client', is_active: true },
+  { id: SWITCHED_OFF, org_id: 'org-client', client_id: CLIENT, name: 'Switched Off', email: 'off@client.co', mobile: null, role: 'supervisor', is_active: false },
+];
+
+describe('GET admins/candidates', () => {
+  it("offers the client's own people and unbound logins, and nobody else", async () => {
+    supa().setDefault('users', { data: ORG_USERS });
+    const { status, body } = await call(getClientAdminCandidates, {});
+    expect(status).toBe(200);
+    const ids = body.data.candidates.map((c: any) => c.id);
+
+    expect(ids).toContain(CANDIDATE);          // bound to this client
+    expect(ids).toContain(UNBOUND);        // bound to nobody
+    expect(ids).not.toContain(OTHER_CLIENTS_USER); // ANOTHER CLIENT'S — the leak this must not open
+    expect(ids).not.toContain(ALREADY_ADMIN);    // already an admin; it is in the list above
+    expect(ids).not.toContain(SWITCHED_OFF);        // switched off: promoting it would hide the real problem
+  });
+
+  it('says which candidates are already bound to the client', async () => {
+    supa().setDefault('users', { data: ORG_USERS });
+    const { body } = await call(getClientAdminCandidates, {});
+    const byId = Object.fromEntries(body.data.candidates.map((c: any) => [c.id, c]));
+    expect(byId[CANDIDATE].in_client).toBe(true);
+    expect(byId[UNBOUND].in_client).toBe(false);
+  });
+
+  it('searches name, email and mobile with one string', async () => {
+    supa().setDefault('users', { data: ORG_USERS });
+    for (const [q, expected] of [['suraj', CANDIDATE], ['OPS2@', UNBOUND], ['9000000001', CANDIDATE]] as const) {
+      const { body } = await call(getClientAdminCandidates, { query: { q } });
+      expect(body.data.candidates.map((c: any) => c.id)).toEqual([expected]);
+    }
+  });
+
+  it('reads the users of the org that holds the client, not the caller’s own', async () => {
+    supa().setDefault('users', { data: ORG_USERS });
+    await call(getClientAdminCandidates, {});
+    const chain = supa().chainsFor('users').find((c: any) => c.ops.some((o: any) => o.method === 'order'));
+    expect(chain.ops.find((o: any) => o.method === 'eq' && o.args[0] === 'org_id').args[1]).toBe('org-client');
+  });
+});
+
+describe('POST admins/from-user', () => {
+  const seedPromote = (row: Record<string, unknown>) => {
+    supa().queue('users', { data: row });                                   // candidateOrThrow
+    supa().queue('users', { data: { ...row, role: 'client', client_id: CLIENT } }); // the update
+    supa().setDefault('user_module_permissions', { data: [] });
+  };
+
+  it('changes the role and binds the client, keeping the same login', async () => {
+    seedPromote(ORG_USERS[0]);
+    const { status, body } = await call(addClientAdminFromUser, { body: { user_id: CANDIDATE } });
+    expect(status).toBe(200);
+    expect(body.data).toMatchObject({ id: CANDIDATE, role: 'client' });
+
+    const update = supa().chainsFor('users').find((c: any) => c.ops.some((o: any) => o.method === 'update'));
+    expect(update.ops.find((o: any) => o.method === 'update').args[0]).toEqual({ role: 'client', client_id: CLIENT });
+    // Scoped to the org as well as the id, so a wrong id cannot touch another org's row.
+    expect(update.ops.some((o: any) => o.method === 'eq' && o.args[0] === 'org_id' && o.args[1] === 'org-client')).toBe(true);
+  });
+
+  it('does NOT charge a second seat — the client already pays for this person', async () => {
+    seedPromote(ORG_USERS[0]);
+    await call(addClientAdminFromUser, { body: { user_id: CANDIDATE } });
+    // A seat charge is written through client_seat_charges; promoting must not write one, and must not
+    // read the seat cap to block on it either.
+    expect(supa().chainsFor('client_seat_charges')).toHaveLength(0);
+  });
+
+  it('mirrors only the modules the person does not already have', async () => {
+    supa().queue('users', { data: ORG_USERS[0] });
+    supa().queue('users', { data: { ...ORG_USERS[0], role: 'client' } });
+    supa().queue('user_module_permissions', { data: [{ module_id: 'crm_leads' }] });  // already held
+    await call(addClientAdminFromUser, { body: { user_id: CANDIDATE } });
+    expect(insertOf(supa(), 'user_module_permissions')).toEqual([{ user_id: CANDIDATE, module_id: 'crm_deals' }]);
+  });
+
+  it("refuses another client's user", async () => {
+    supa().queue('users', { data: ORG_USERS[2] });
+    const { status, body } = await call(addClientAdminFromUser, { body: { user_id: OTHER_CLIENTS_USER } });
+    expect(status).toBe(400);
+    expect(body.error).toContain('another client');
+  });
+
+  it('refuses a login from another organisation', async () => {
+    supa().queue('users', { data: { ...ORG_USERS[0], org_id: 'org-somewhere-else' } });
+    const { status, body } = await call(addClientAdminFromUser, { body: { user_id: CANDIDATE } });
+    expect(status).toBe(400);
+    expect(body.error).toContain('another organisation');
+  });
+
+  it('refuses somebody who is already an admin, and somebody switched off', async () => {
+    supa().queue('users', { data: ORG_USERS[3] });
+    expect((await call(addClientAdminFromUser, { body: { user_id: ALREADY_ADMIN } })).status).toBe(409);
+    supa().queue('users', { data: ORG_USERS[4] });
+    const off = await call(addClientAdminFromUser, { body: { user_id: SWITCHED_OFF } });
+    expect(off.status).toBe(400);
+    expect(off.body.error).toContain('switched off');
+  });
+
+  it('400s without a user_id', async () => {
+    const { status } = await call(addClientAdminFromUser, { body: {} });
+    expect(status).toBe(400);
+  });
+});
+
+describe('POST admins/:userId/demote', () => {
+  it('puts the admin back to the role you choose, keeping the login', async () => {
+    supa().queue('users', { data: { id: OTHER_ADMIN, email: 'two@client.co', role: 'client', client_id: CLIENT, org_id: 'org-client', is_active: true } });
+    supa().queue('users', { data: { id: OTHER_ADMIN, role: 'supervisor' } });
+    const { status, body } = await call(demoteClientAdminRole, { params: { id: CLIENT, userId: OTHER_ADMIN }, body: { role: 'supervisor' } });
+    expect(status).toBe(200);
+    expect(body.data).toEqual({ id: OTHER_ADMIN, role: 'supervisor' });
+  });
+
+  it('refuses an admin-tier role — this is not a back door to granting one', async () => {
+    for (const role of ['client', 'admin', 'main_admin', 'super_admin']) {
+      const { status, body } = await call(demoteClientAdminRole, { params: { id: CLIENT, userId: OTHER_ADMIN }, body: { role } });
+      expect(status).toBe(400);
+      expect(body.error).toContain('role they should have');
+    }
+    expect(DEMOTABLE_ROLES).not.toContain('client' as never);
+    expect(isDemotableRole('supervisor')).toBe(true);
+    expect(isDemotableRole('admin')).toBe(false);
+  });
+
+  it("refuses the client's own contact login, which is how they get in", async () => {
+    supa().queue('users', { data: { id: OTHER_ADMIN, email: 'owner@client.co', role: 'client', client_id: CLIENT, is_active: true } });
+    const { status, body } = await call(demoteClientAdminRole, { params: { id: CLIENT, userId: OTHER_ADMIN }, body: { role: 'supervisor' } });
+    expect(status).toBe(400);
+    expect(body.error).toContain('contact login');
+  });
+
+  it('refuses removing your own admin access', async () => {
+    const { status, body } = await call(demoteClientAdminRole, {
+      params: { id: CLIENT, userId: SELF }, body: { role: 'supervisor' }, user: { ...operator, id: SELF },
+    });
+    expect(status).toBe(400);
+    expect(body.error).toContain('your own');
   });
 });

@@ -19,6 +19,7 @@ import { runMissedVisitScan, runStockExpiryScan, runLowStockScan, runTrackingPau
 import { dispatchInvoiceRenewalReminders } from './services/finance/recurringReminders.service';
 import { runScheduledTasks, runProactiveNudges } from './services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.service';
+import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
 import { knownProjectKeys, runWithProject } from './lib/projects';
 import { runPendingMigrations } from './lib/autoMigrate';
@@ -244,6 +245,34 @@ if (String(process.env.CRM_PUSH_DISPATCH_ENABLED ?? 'true').toLowerCase() !== 'f
       .catch((e) => logger.warn(`[push-dispatch] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[push-dispatch] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
+}
+
+// IndiaMART lead pull. Every 5 minutes, across all tenants: fetch new buyer
+// enquiries from IndiaMART's Lead Manager Pull API and ingest them as CRM
+// leads. The real-time path is the Push API webhook
+// (/api/v1/integrations/webhook/indiamart/...); this is the backfill + safety
+// net, because push only carries leads created after it was switched on and
+// IndiaMART disables a push endpoint that fails to answer 200 for 48h.
+//
+// Safe to overlap with the /api/v1/cron/indiamart-pull endpoint: the service
+// enforces IndiaMART's own 5-minute-per-key floor from a persisted timestamp
+// and filters re-delivered leads on UNIQUE_QUERY_ID, so a double tick costs
+// nothing. Integrations with no Pull API key stored (push-only) are skipped
+// silently. Toggle with CRM_INDIAMART_PULL_ENABLED=false; tune with
+// CRM_INDIAMART_PULL_INTERVAL_SEC (default 300s, floor 300s — going below it
+// would get the customer's IndiaMART key blocked for 15 minutes).
+if (String(process.env.CRM_INDIAMART_PULL_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(300, Number(process.env.CRM_INDIAMART_PULL_INTERVAL_SEC ?? 300)) * 1000;
+  setInterval(() => {
+    runIndiamartPullAllProjects()
+      .then((r) => {
+        if (r.created || r.merged || r.errors) {
+          logger.info(`[indiamart-pull] created ${r.created}, merged ${r.merged}, skipped ${r.skipped}, errors ${r.errors} across ${r.projects} project(s)`);
+        }
+      })
+      .catch((e) => logger.warn(`[indiamart-pull] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[indiamart-pull] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
 }
 
 // Activity reminders. Frequent tick that turns scheduled CRM activities (call /

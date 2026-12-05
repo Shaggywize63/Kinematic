@@ -23,7 +23,8 @@
  * Onboarding configures a client by calling the product's ordinary routes, so a step shown for a module
  * the client does not hold would end in "Module not enabled for your account" at the build. The gates:
  *
- *   /crm/*          requireModule('crm')         leads step, and the dashboard tiles (layouts live under /crm)
+ *   /crm/*          requireModule('crm')         leads step, and the lead-management dashboard tiles
+ *   /crm/dashboard-layouts/ffm   `crm` or `analytics`   the field-force dashboard tiles (middleware/crmGate.ts)
  *   /activities     requireModule('activities')  activities step, and the forms that hang off an activity
  *   /users          requireModule('users')       team step
  *   /expenses       requireModule('field_expenses')
@@ -43,6 +44,8 @@ export interface OnboardingModules {
   activities: boolean;
   /** `users`: the client's admin may add people, so the team step can do what it offers. */
   users: boolean;
+  /** `analytics`: the Field Force analytics page, whose tile layout this module can save without `crm`. */
+  analytics: boolean;
 }
 
 export interface ModuleRow { module_id?: string | null; package?: string | null }
@@ -64,8 +67,16 @@ export function modulesFromRows(rows: ModuleRow[] | null | undefined): Onboardin
     forms: ids.has('form_builder'),
     activities: ids.has('activities'),
     users: ids.has('users'),
+    analytics: ids.has('analytics'),
   };
 }
+
+/**
+ * Whether this client can be offered field-force dashboard tiles. They are pinned through
+ * /crm/dashboard-layouts/ffm, which admits `crm` or `analytics`; the dashboard's `planJobs` applies the
+ * same rule before it plans a pin, so the two must change together.
+ */
+export const canPinFieldTiles = (m: OnboardingModules): boolean => m.field_force && (m.lead_management || m.analytics);
 
 // ── Steps ────────────────────────────────────────────────────────────────────
 
@@ -74,7 +85,7 @@ export const STEP_IDS = [
 ] as const;
 export type StepId = typeof STEP_IDS[number];
 
-/** The steps this client is walked through, in order. Team, business and insights are for everyone. */
+/** The steps this client is walked through, in order. Only welcome, business, build and done are for everyone. */
 export function stepsFor(m: OnboardingModules): StepId[] {
   const activities = m.field_force && m.activities;
   const steps: Array<StepId | false> = [
@@ -88,9 +99,10 @@ export function stepsFor(m: OnboardingModules): StepId[] {
     m.field_force ? 'field' : false,
     m.supply_chain ? 'supply' : false,
     m.expenses ? 'expenses' : false,
-    // Dashboard tiles are saved through /crm/dashboard-layouts, field-force tiles included, so without
-    // the crm module there is nothing this step could actually arrange.
-    m.lead_management ? 'insights' : false,
+    // Dashboard tiles are saved through /crm/dashboard-layouts. Lead-management tiles need `crm`; the
+    // field-force ones can also be saved by a client who holds `analytics`. With neither there is
+    // nothing this step could actually arrange.
+    m.lead_management || canPinFieldTiles(m) ? 'insights' : false,
     'build',
     'done',
   ];
@@ -412,4 +424,158 @@ export function businessProfileText(clientName: string, answers: Record<string, 
   else if (channel === 'dealers') lines.push('They sell to dealers directly.');
   else if (channel === 'van') lines.push('They run van sales.');
   return lines.join('\n').slice(0, 2000);
+}
+
+// ─────────────────────── what the client actually chose, for an operator to read ───────────────────────
+//
+// `businessProfileText` above is for teaching KINI: it is prose, and it covers only the handful of answers that
+// make a business recognisable. This is the other job — showing the Kinematic team, step by step, every answer a
+// client gave during setup. Pure: no database, no clock, no scope.
+//
+// WHY THE RAW JSONB IS NOT ENOUGH, and why this lives next to the model rather than in the browser. The answers
+// are stored as the wizard's own shapes — `{"leads":{"stages":[{"name":"Qualified","stage_type":"open",...}]}}` —
+// which carry ids and flags nobody reading them cares about, and omit the LABEL of anything chosen from a
+// catalogue: `activities.selected` is `["visit","order"]`, and only ACTIVITY_CATALOGUE knows those are "Customer or
+// outlet visits" and "Order taking". The same goes for `business.industry` and INDUSTRIES. Rendering here keeps
+// those lookups beside the catalogues they read, so a label added to a catalogue shows up in the summary with no
+// second place to edit.
+//
+// A step with nothing answered is LEFT OUT rather than shown empty: an operator scanning this wants to see what a
+// client decided, and a list of blanks for modules they do not even hold is noise. `welcome`, `build` and `done`
+// carry no answers at all, so they never appear.
+
+export interface AnswerSection { step: StepId; label: string; lines: string[] }
+
+/** The heading each step gets in the summary. Matches what the client saw in the wizard. */
+export const STEP_LABEL: Record<StepId, string> = {
+  welcome: 'Welcome', team: 'Their team', business: 'Their business', leads: 'Leads',
+  activities: 'Field activities', forms: 'Forms', field: 'Field force', supply: 'Supply chain',
+  expenses: 'Expenses', insights: 'Dashboard insights', build: 'Applying', done: 'Finished',
+};
+
+const yn = (v: unknown): string => (v === true ? 'yes' : v === false ? 'no' : '—');
+const list = (v: unknown, max = 12): string[] => (Array.isArray(v) ? v.slice(0, max).map((x) => clean(x, 80)).filter(Boolean) : []);
+const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * Every answer the client gave, grouped by the step they gave it in and rendered for a person to read.
+ *
+ * `answers` is whatever is in `client_onboarding.answers`, so every field is treated as possibly absent or the
+ * wrong shape — this renders a client's own input and must not throw on a half-finished run.
+ */
+export function answersSummary(answers: Record<string, unknown> | null | undefined): AnswerSection[] {
+  const a = (answers ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const out: AnswerSection[] = [];
+  const push = (step: StepId, lines: Array<string | false | null | undefined>): void => {
+    const kept = lines.filter((l): l is string => !!l);
+    if (kept.length) out.push({ step, label: STEP_LABEL[step], lines: kept });
+  };
+
+  // ── team ──
+  const team = a.team ?? {};
+  push('team', [
+    Number(team.imported) > 0 && `${Number(team.imported)} people imported`,
+    Number(team.failed) > 0 && `${Number(team.failed)} rows could not be imported`,
+    Number(team.skipped) > 0 && `${Number(team.skipped)} rows skipped`,
+  ]);
+
+  // ── business ──
+  const biz = a.business ?? {};
+  const industry = INDUSTRIES.find((i) => i.id === biz.industry);
+  const sellTo = biz.sell_to === 'b2b' ? 'businesses' : biz.sell_to === 'b2c' ? 'consumers' : biz.sell_to === 'both' ? 'both businesses and consumers' : '';
+  push('business', [
+    clean(biz.description, 600) && `About them: ${clean(biz.description, 600)}`,
+    industry && `Industry: ${industry.label}`,
+    sellTo && `Sells to: ${sellTo}`,
+    clean(biz.regions, 200) && `Operates in: ${clean(biz.regions, 200)}`,
+    clean(biz.sales_cycle, 40) && `A typical sale takes: ${clean(biz.sales_cycle, 40)}`,
+    clean(biz.field_title, 40) && `Calls field staff: ${clean(biz.field_title, 40)}`,
+  ]);
+
+  // ── leads ──
+  const leads = a.leads ?? {};
+  const fields = Array.isArray(leads.fields) ? (leads.fields as Array<Record<string, unknown>>) : [];
+  const onFields = fields.filter((f) => f?.enabled !== false);
+  const stages = Array.isArray(leads.stages) ? (leads.stages as Array<Record<string, unknown>>) : [];
+  // Count and guard on the names that SURVIVE cleaning, not on the array length: a half-finished wizard leaves
+  // behind `[{}, { name: '' }]`, and guarding on length renders a bare "Pipeline: " with nothing after it.
+  const stageNames = stages.map((s) => clean(s.name, 40)).filter(Boolean);
+  const fieldNames = onFields.map((f) => clean(f.label, 60)).filter(Boolean);
+  push('leads', [
+    fieldNames.length > 0 && `Lead fields (${fieldNames.length}): ${fieldNames.join(', ')}`,
+    fields.length > onFields.length && `${fields.length - onFields.length} suggested field(s) they turned off`,
+    stageNames.length > 0 && `Pipeline: ${stageNames.join(' → ')}`,
+    list(leads.sources).length > 0 && `Lead sources: ${list(leads.sources).join(', ')}`,
+    clean(leads.qualified, 300) && `A lead worth chasing: ${clean(leads.qualified, 300)}`,
+    Number(leads.stagnant_days) > 0 && `A lead is stagnant after ${Number(leads.stagnant_days)} days`,
+    leads.draft_source === 'ai' ? 'Draft: written by KINI' : leads.draft_source === 'template' ? 'Draft: from the template' : null,
+  ]);
+
+  // ── activities ──
+  const acts = a.activities ?? {};
+  const actLabels = list(acts.selected, 30).map((id) => ACTIVITY_CATALOGUE.find((c) => c.id === id)?.label ?? id);
+  push('activities', [
+    actLabels.length > 0 && `What the field team does (${actLabels.length}): ${actLabels.join(', ')}`,
+    acts.geofence !== undefined && `Geofenced to the customer's location: ${yn(acts.geofence)}`,
+  ]);
+
+  // ── forms ──
+  const forms = a.forms ?? {};
+  const formList = Array.isArray(forms.forms) ? (forms.forms as Array<Record<string, unknown>>) : [];
+  const onForms = formList.filter((f) => f?.enabled !== false);
+  // Same rule as the lead fields: a form with no title is not a form worth listing. Checking `.filter(Boolean)` on
+  // the rendered string would not catch it, because the question count alone makes the string non-empty.
+  const formNames = onForms
+    .filter((f) => clean(f.title, 60))
+    .map((f) => `${clean(f.title, 60)}${Array.isArray(f.questions) ? ` (${(f.questions as unknown[]).length} questions)` : ''}`);
+  push('forms', [
+    formNames.length > 0 && `Forms (${formNames.length}): ${formNames.join(', ')}`,
+    formList.length > onForms.length && `${formList.length - onForms.length} suggested form(s) they turned off`,
+    forms.require_photo !== undefined && `A photo is required: ${yn(forms.require_photo)}`,
+    forms.require_gps !== undefined && `GPS is required: ${yn(forms.require_gps)}`,
+    forms.draft_source === 'ai' ? 'Draft: written by KINI' : forms.draft_source === 'template' ? 'Draft: from the template' : null,
+  ]);
+
+  // ── field ──
+  const f = a.field ?? {};
+  const offs = list(f.weekly_off, 7).map((d) => DOW[Number(d)]).filter(Boolean);
+  push('field', [
+    (clean(f.shift_start, 8) || clean(f.shift_end, 8)) && `Shift: ${clean(f.shift_start, 8) || '?'} to ${clean(f.shift_end, 8) || '?'}`,
+    Number(f.grace_minutes) >= 0 && f.grace_minutes !== undefined && `Grace: ${Number(f.grace_minutes)} minutes`,
+    offs.length > 0 && `Weekly off: ${offs.join(', ')}`,
+    f.selfie_required !== undefined && `Selfie at check-in: ${yn(f.selfie_required)}`,
+    f.allow_offline_checkin !== undefined && `Offline check-in allowed: ${yn(f.allow_offline_checkin)}`,
+    f.work_style === 'beats' ? 'Work style: fixed beats' : f.work_style === 'free' ? 'Work style: free movement' : f.work_style === 'mixed' ? 'Work style: a mix of beats and free movement' : null,
+  ]);
+
+  // ── supply ──
+  const sup = a.supply ?? {};
+  push('supply', [
+    sup.channel === 'distributors' ? 'Sells through distributors who supply retailers'
+      : sup.channel === 'dealers' ? 'Sells to dealers directly'
+      : sup.channel === 'van' ? 'Runs van sales' : null,
+    Number(sup.credit_days) > 0 && `Credit: ${Number(sup.credit_days)} days`,
+    sup.uses_tally !== undefined && `Uses Tally: ${yn(sup.uses_tally)}`,
+  ]);
+
+  // ── expenses ──
+  const ex = a.expenses ?? {};
+  push('expenses', [
+    list(ex.categories, 20).length > 0 && `Categories: ${list(ex.categories, 20).join(', ')}`,
+    Number(ex.mileage_rate) > 0 && `Mileage: ₹${Number(ex.mileage_rate)} per km`,
+    Number(ex.receipt_over) > 0 && `A receipt is required over ₹${Number(ex.receipt_over)}`,
+    Number(ex.auto_approve_under) > 0 && `Auto-approved under ₹${Number(ex.auto_approve_under)}`,
+    ex.escalate_over != null && Number(ex.escalate_over) > 0 && `Escalated over ₹${Number(ex.escalate_over)}`,
+    Number(ex.submit_within_days) > 0 && `Must be submitted within ${Number(ex.submit_within_days)} days`,
+    ex.enforcement === 'block' ? 'Over the limit: blocked' : ex.enforcement === 'flag' ? 'Over the limit: flagged for a human' : null,
+  ]);
+
+  // ── insights ──
+  const ins = a.insights ?? {};
+  push('insights', [
+    list(ins.crm, 20).length > 0 && `CRM tiles (${list(ins.crm, 20).length}): ${list(ins.crm, 20).join(', ')}`,
+    list(ins.ffm, 20).length > 0 && `Field-force tiles (${list(ins.ffm, 20).length}): ${list(ins.ffm, 20).join(', ')}`,
+  ]);
+
+  return out;
 }
