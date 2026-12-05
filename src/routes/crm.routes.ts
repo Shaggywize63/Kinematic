@@ -43,6 +43,8 @@ import * as flowsSvc from '../services/crm/flows.service';
 import * as reportSchedulesSvc from '../services/crm/reportSchedules.service';
 import { validateAndStampCustomFields } from '../services/crm/customFields.service';
 import * as customObjectsSvc from '../services/crm/customObjects.service';
+import * as sectionOverridesSvc from '../services/crm/sectionOverrides.service';
+import { isMasterCaller } from '../middleware/financeAccess';
 import * as upsellsSvc from '../services/crm/upsells.service';
 import * as leadsSvc from '../services/crm/leads.service';
 import * as leadRefBackfill from '../services/crm/leadRefBackfill.service';
@@ -7862,5 +7864,33 @@ intelRouter.post('/orders', wrap(async (req, res) => {
 }));
 
 router.use('/customer-intel', rbac.requireModuleAccess('analytics'), intelRouter);
+
+// ── Section overrides: which cards a client's pages show, and what they are called ──────────────────────
+//
+// The operator's path, used by Client Management. Deliberately NOT the ordinary `PUT /crm/settings`: that
+// writes the row for the CALLER's org_id, which in Client Management is the operator's, not the client's —
+// the config would save to a row no device ever reads. See services/crm/sectionOverrides.service.ts.
+//
+// Authorisation is ownership, not role: the caller's organisation must own the client account (the master
+// admin passes regardless). Every tenant has admins, and an admin in one client's org must not reach
+// another client's configuration.
+const sectionOverrides = Router();
+
+sectionOverrides.get('/:clientId', wrap(async (req, res) => {
+  const clientId = parse(z.string().uuid(), req.params.clientId);
+  await sectionOverridesSvc.assertMayConfigureClient(orgId(req), clientId, isMasterCaller(req as AuthRequest));
+  const out = await sectionOverridesSvc.getSectionOverrides(clientId);
+  res.json({ success: true, data: { ...out, sections: sectionOverridesSvc.LEAD_DETAIL_SECTIONS } });
+}));
+
+sectionOverrides.put('/:clientId', wrap(async (req, res) => {
+  const clientId = parse(z.string().uuid(), req.params.clientId);
+  await sectionOverridesSvc.assertMayConfigureClient(orgId(req), clientId, isMasterCaller(req as AuthRequest));
+  const body = parse(z.object({ section_overrides: z.record(z.unknown()) }), req.body);
+  const out = await sectionOverridesSvc.setSectionOverrides(clientId, body.section_overrides);
+  res.json({ success: true, data: out });
+}));
+
+router.use('/section-overrides', requireRole('super_admin', 'admin', 'main_admin'), sectionOverrides);
 
 export default router;
