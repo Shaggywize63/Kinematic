@@ -100,6 +100,8 @@ import * as updateSuggestSvc from '../services/crm/ai/updateSuggest.service';
 import * as dailyBriefingSvc from '../services/crm/ai/dailyBriefing.service';
 import * as cardScanSvc from '../services/crm/ai/cardScan.service';
 import * as extractLeadSvc from '../services/crm/ai/extractLead.service';
+import * as extractActivitySvc from '../services/crm/ai/extractActivity.service';
+import * as activityNextBestSvc from '../services/crm/activityNextBest.service';
 import * as smartFilterSvc from '../services/crm/ai/smartFilter.service';
 import * as convIntel from '../services/crm/ai/conversationIntel.service';
 import * as proposals from '../services/crm/proposals.service';
@@ -4340,6 +4342,26 @@ activities.post('/', idempotency, wrap(async (req, res) => {
   const [createdOut] = await activityExtras.stampAssignees([await stampOwnerName(created)] as Record<string, any>[]);
   res.status(201).json(createdOut);
 }));
+// Next-best-activity ranking — "what should I do first" instead of a flat chronological list.
+// Deterministic (no AI call, no quota spend): see activityNextBest.service.ts for the scoring.
+// Declared BEFORE activities.get('/:id', …) so Express doesn't capture "next-best" as an id (same
+// reasoning as the /summary and /calendar routes above).
+// `?team=true` is an explicit, caller-requested wider view for a manager/admin — mirrors the
+// dashboard/app UI offering "my list" vs "team list", not an auto-detected role switch.
+activities.get('/next-best', wrap(async (req, res) => {
+  const uid = userId(req);
+  if (!uid) throw new AppError(400, 'No user context', 'NO_USER');
+  const teamWide = String(req.query.team ?? '').toLowerCase() === 'true';
+  const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 5));
+  const ranked = await activityNextBestSvc.rankActivities({
+    org_id: orgId(req), user_id: uid, client_id: clientScope(req).id, teamWide, limit,
+  });
+  const enriched = await enrichActivities(ranked.map((r) => r.activity) as Record<string, any>[]);
+  res.json({
+    success: true,
+    data: ranked.map((r, i) => ({ activity: enriched[i], score: r.score, reason: r.reason })),
+  });
+}));
 activities.get('/:id', wrap(async (req, res) => {
   const row = await crud.get('crm_activities', orgId(req), req.params.id, true, clientScope(req).id) as Record<string, unknown>;
   const err = await activityAccessError(req as AuthRequest, row);
@@ -7351,6 +7373,20 @@ ai.post('/extract-lead', wrap(async (req, res) => {
     is_b2c: z.boolean().default(true),
   }), req.body);
   const out = await extractLeadSvc.extractLead(body.transcript, body.is_b2c, orgId(req), clientId(req));
+  res.json({ success: true, data: out });
+}));
+// Voice/text → activity fields. The apps capture a spoken (or typed) note right after — or instead
+// of — logging a call/meeting/task, transcribe it on-device, and POST the transcript; we return
+// structured activity fields to pre-fill the activity composer (type, subject, body, due date,
+// status, outcome, priority). Single-shot Haiku helper (no KINI chat-quota spend); degrades to a
+// deterministic keyword classifier on any AI failure so the composer is never left blank.
+// `now` lets the caller's device clock (not the server's) decide what "tomorrow" means.
+ai.post('/extract-activity', wrap(async (req, res) => {
+  const body = parse(z.object({
+    transcript: z.string().min(1).max(4000),
+    now: z.string().datetime().optional(),
+  }), req.body);
+  const out = await extractActivitySvc.extractActivity(body.transcript, body.now);
   res.json({ success: true, data: out });
 }));
 ai.post('/draft-email-template', wrap(async (req, res) => {
