@@ -8,6 +8,7 @@ import { validateAndStampCustomFields } from './customFields.service';
 import type { Deal } from '../../types/crm.types';
 import * as automations from './automations.service';
 import { notify } from '../notify';
+import * as devWebhooks from './developerApi/webhooks.service';
 
 export async function listDeals(
   org_id: string,
@@ -629,6 +630,7 @@ export async function winDeal(
     // Merged into the stored blob server-side; unrelated keys survive.
     ...(Object.keys(wonCfExtra).length ? { custom_fields: wonCfExtra } : {}),
   } as Partial<Deal>, user_id);
+  void devWebhooks.dispatch(org_id, (won as { client_id?: string | null }).client_id ?? null, 'deal.won', won as unknown as Record<string, unknown>);
   // Additive: clients that don't know about balance deals just ignore it.
   return balanceDeal ? { ...(won as unknown as Record<string, unknown>), balance_deal: balanceDeal } : won;
 }

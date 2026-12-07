@@ -546,6 +546,28 @@ export async function resolveProjectForTallyPairingAsync(codeHash?: string | nul
   return (await probeProjectsFor('distribution_integrations', 'pairing_code_hash', h)) ?? fallbackProjectKey();
 }
 
+// Short TTL cache for api-key-hash→project, same reasoning as the Tally
+// integration cache above: /api/v1/public-api/* is unauthenticated (by JWT)
+// and carries no X-Kinematic-Project header, authenticating instead by the
+// presented key itself, so the key's own row has to be found before we know
+// which tenant database to read the rest of the request against.
+const apiKeyProjectCache = new Map<string, { project: string; at: number }>();
+const API_KEY_PROJECT_TTL_MS = 5 * 60_000;
+
+/** Project that owns the (hashed) developer API key. Unknown hashes → null
+ *  (the caller must reject, not silently fall back to the default tenant —
+ *  unlike the other resolvers here, there is no safe "not found" project for
+ *  a credential lookup). */
+export async function resolveProjectForApiKeyHashAsync(keyHash?: string | null): Promise<string | null> {
+  const h = (keyHash || '').trim();
+  if (!h) return null;
+  const cached = apiKeyProjectCache.get(h);
+  if (cached && Date.now() - cached.at < API_KEY_PROJECT_TTL_MS) return cached.project;
+  const found = await probeProjectsFor('crm_api_keys', 'key_hash', h);
+  if (found) apiKeyProjectCache.set(h, { project: found, at: Date.now() });
+  return found;
+}
+
 // Short TTL cache for capture-token→project so a burst of hits on one outlet's
 // public QR link doesn't probe every project DB each time.
 const captureProjectCache = new Map<string, { project: string; at: number }>();

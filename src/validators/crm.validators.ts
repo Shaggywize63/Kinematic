@@ -1299,6 +1299,20 @@ export const lineItemSchema = z.object({
   custom_fields: z.record(z.unknown()).optional(),
 });
 
+// A file the rep picked via the Google Picker — the Picker itself already
+// scoped access to just this file (drive.file), so there's nothing secret
+// here beyond the ids Google's own UI already showed the user.
+export const driveAttachmentSchema = z.object({
+  entity_type: z.enum(['lead', 'contact', 'deal', 'account']),
+  entity_id: uuid,
+  drive_file_id: z.string().min(1).max(200),
+  name: z.string().min(1).max(500),
+  mime_type: z.string().max(200).optional().nullable(),
+  icon_url: z.string().url().max(2048).optional().nullable(),
+  web_view_link: z.string().url().max(2048),
+  thumbnail_link: z.string().url().max(2048).optional().nullable(),
+});
+
 export const whatsappTemplateSchema = z.object({
   meta_template_name: z.string().min(1).max(120),
   category: z.enum(['utility','marketing','authentication']).default('utility'),

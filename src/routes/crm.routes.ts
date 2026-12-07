@@ -82,6 +82,7 @@ import * as panelPrefsSvc from '../services/crm/panelPrefs.service';
 import * as leaderboardSvc from '../services/crm/leaderboard.service';
 import * as emailsSvc from '../services/crm/emails.service';
 import * as whatsappSvc from '../services/crm/whatsapp.service';
+import * as devWebhooks from '../services/crm/developerApi/webhooks.service';
 import * as whatsappConn from '../services/crm/whatsappConnection.service';
 import * as metaWhatsappEmbeddedSignup from '../services/integrations/metaWhatsappEmbeddedSignup.service';
 import * as broadcastSvc from '../services/crm/broadcast.service';
@@ -1211,6 +1212,9 @@ leads.post('/', idempotency, wrap(async (req, res) => {
     }
   }
 
+  // Fire-and-forget — see webhooks.service.ts's docstring on why this never
+  // blocks or can fail the response.
+  void devWebhooks.dispatch(orgId(req), (lead as { client_id?: string | null }).client_id ?? null, 'lead.created', lead as unknown as Record<string, unknown>);
   res.status(201).json({ ...await stampSourceName(await stampOwnerName(lead)), ...autoLogResponse, ...scheduledVisitResponse, ...followUpResponse, ...b2bResponse });
 }));
 // Approve / reject a pending lead. Restricted to managers — a supervisor/admin
@@ -5929,6 +5933,11 @@ router.use('/products', (err: Error, req: Request, _res: Response, next: NextFun
   next(err);
 });
 attach('/whatsapp-templates', 'crm_whatsapp_templates', v.whatsappTemplateSchema, { softDelete: false, clientScoped: true });
+// Files picked via the Google Picker and attached to a lead/contact/deal/account.
+// GET supports ?entity_type=lead&entity_id=<uuid> (the generic list helper applies
+// both as plain .eq() filters — see crud.service.ts's module docstring on why that
+// only works because both columns genuinely exist on this table).
+attach('/drive-attachments', 'crm_drive_attachments', v.driveAttachmentSchema, { softDelete: false, clientScoped: false });
 router.post('/whatsapp-templates/:id/translate', wrap(async (req, res) => {
   const langs = Array.isArray(req.body?.languages) ? req.body.languages.filter((l: unknown) => typeof l === 'string') : [];
   if (!langs.length) return res.status(400).json({ success: false, error: 'languages array required' });
