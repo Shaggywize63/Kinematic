@@ -247,6 +247,25 @@ export async function enqueueForIntegration(integration: IntegrationLite) {
     enqueued += await requeue(integration.id, 'skus', changedSkus, 'alter');
   }
 
+  // CRM won deals -> Sales Vouchers (reuses this same connector; see tally.crmMapper.ts).
+  // Triggers on actual_close_date (falling back to close_date, same convention the
+  // incentive engine uses) so a deal only syncs once it is genuinely closed won.
+  if (cfg.sync_crm_deals === true) {
+    const { data: won } = await supabaseAdmin.from('crm_deals')
+      .select('id, actual_close_date, close_date').eq('org_id', integration.org_id).match(scope)
+      .eq('status', 'won').is('deleted_at', null)
+      .or(`actual_close_date.gte.${sinceIso},close_date.gte.${sinceIso}`).limit(500);
+    enqueued += await insertEvents(integration.id, integration.org_id, 'crm_invoice', 'crm_deals', (won ?? []).map(r => r.id as string));
+
+    // A synced deal later reopened or lost: cancel its voucher. (Won deals are not edited back to a
+    // different amount in place — the "(Balance)" partial-close path spawns a new deal instead — so
+    // there is no "alter" case to handle here, unlike Distribution orders.)
+    const { data: unwon } = await supabaseAdmin.from('crm_deals')
+      .select('id').eq('org_id', integration.org_id).match(scope)
+      .neq('status', 'won').gt('updated_at', sinceIso).limit(500);
+    enqueued += await requeue(integration.id, 'crm_deals', (unwon ?? []).map(r => r.id as string), 'cancel');
+  }
+
   // Move the watermark forward so we don't re-scan the same window every tick.
   await supabaseAdmin.from('distribution_integrations')
     .update({ last_sync_at: new Date().toISOString() })

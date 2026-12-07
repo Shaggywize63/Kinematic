@@ -462,6 +462,12 @@ export const accountSchema = z.object({
   state: z.string().max(120).optional().nullable(),
   postal_code: z.string().max(20).optional().nullable(),
   country: z.string().max(80).optional().nullable(),
+  // Buyer GSTIN for Tally sync (CRM won deals -> Sales Voucher): its state-code prefix
+  // decides CGST+SGST vs IGST. Blank clears it instead of failing the format check.
+  gstin: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+    z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/, 'GSTIN must be 15 characters').optional().nullable(),
+  ),
   // Account geofence — latitude/longitude captured from the New Account form's
   // Google place pick. Real crm_accounts columns (added by migration_account_geo.sql);
   // without them here zod strips the pair and the geofence is silently lost on save.

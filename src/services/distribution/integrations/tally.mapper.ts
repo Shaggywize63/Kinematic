@@ -25,8 +25,9 @@
 import { supabaseAdmin } from '../../../lib/supabase';
 import { xmlEscape, tallyDate, tallyAttrDate, amt, envelope } from './tally.xml';
 import { buildInventoryLines, buildOrderInventoryLines, unresolvedLines, buildDistributorLedger, buildStockItem, type StockName, type LineItem, type OrderLineItem } from './tally.inventory';
+import { renderCrmInvoice } from './tally.crmMapper';
 
-export type EventKind = 'invoice' | 'payment' | 'return' | 'credit_note' | 'order' | 'master_ledger' | 'master_ledger_update' | 'master_stock_item';
+export type EventKind = 'invoice' | 'payment' | 'return' | 'credit_note' | 'order' | 'master_ledger' | 'master_ledger_update' | 'master_stock_item' | 'crm_invoice';
 /** What a push does to the Tally object: first push, push an edit, or cancel the voucher. */
 export type EventAction = 'create' | 'alter' | 'cancel';
 
@@ -56,6 +57,8 @@ export interface TallyIntegrationConfig {
   use_stock_groups?: boolean;
   /** Taxability recorded for a 0% GST product (default 'Exempt'; seeds are exempt). */
   zero_rate_taxability?: 'Exempt' | 'Nil Rated';
+  /** Push CRM won deals to Tally as Sales Vouchers (ledger-only; see tally.crmMapper.ts). Default off. */
+  sync_crm_deals?: boolean;
 }
 
 interface IntegrationRow {
@@ -654,5 +657,6 @@ export async function renderTallyXml(
   if (kind === 'master_ledger')         return renderMasterLedger(integration, ref_id, action === 'alter' ? 'Alter' : 'Create');
   if (kind === 'master_ledger_update')  return renderMasterLedger(integration, ref_id, 'Alter');
   if (kind === 'master_stock_item')  return renderMasterStockItem(integration, ref_id, action === 'alter' ? 'Alter' : 'Create');
+  if (kind === 'crm_invoice')        return renderCrmInvoice(integration, ref_id, action);
   throw new Error(`Unsupported Tally event kind: ${kind}`);
 }

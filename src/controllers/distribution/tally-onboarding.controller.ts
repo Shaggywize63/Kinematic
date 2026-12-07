@@ -439,7 +439,7 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
  * dashboard/app can show "Synced to Tally / Cancelled in Tally". Never clobbers the event's
  * own push lifecycle status.
  */
-const REMOTE_PREFIX: Record<string, string> = { 'KIN-ORD-': 'orders', 'KIN-INV-': 'invoices', 'KIN-RET-': 'returns', 'KIN-PAY-': 'payments' };
+const REMOTE_PREFIX: Record<string, string> = { 'KIN-ORD-': 'orders', 'KIN-INV-': 'invoices', 'KIN-RET-': 'returns', 'KIN-PAY-': 'payments', 'KIN-CRMDEAL-': 'crm_deals' };
 export const agentVouchers = asyncHandler<Request>(async (req, res) => {
   const integ = await authAgent(req, res); if (!integ) return;
   const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items.slice(0, MAX_MASTERS_PER_POST) : [];
