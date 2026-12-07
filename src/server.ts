@@ -19,6 +19,7 @@ import { runMissedVisitScan, runStockExpiryScan, runLowStockScan, runTrackingPau
 import { dispatchInvoiceRenewalReminders } from './services/finance/recurringReminders.service';
 import { runScheduledTasks, runProactiveNudges } from './services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.service';
+import { recomputeGhostRiskBatch } from './services/crm/ai/coldLeadRisk.service';
 import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
 import { knownProjectKeys, runWithProject } from './lib/projects';
@@ -273,6 +274,23 @@ if (String(process.env.CRM_INDIAMART_PULL_ENABLED ?? 'true').toLowerCase() !== '
       .catch((e) => logger.warn(`[indiamart-pull] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[indiamart-pull] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
+}
+
+// Cold-lead / ghosting-risk sweep (Module 3). Pure-stats rescoring of up to
+// `limit` open leads per tick, across all tenants — no LLM cost (see
+// coldLeadRisk.service.ts). Also reachable via the
+// /api/v1/cron/cold-lead-risk-sweep endpoint. Toggle with
+// CRM_GHOST_RISK_SWEEP_ENABLED=false; tune with CRM_GHOST_RISK_SWEEP_INTERVAL_SEC
+// (default 600s) and CRM_GHOST_RISK_SWEEP_LIMIT (leads per tick per project,
+// default 300).
+if (String(process.env.CRM_GHOST_RISK_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_GHOST_RISK_SWEEP_INTERVAL_SEC ?? 600)) * 1000;
+  const limit = Math.max(1, Number(process.env.CRM_GHOST_RISK_SWEEP_LIMIT) || 300);
+  setInterval(() => {
+    forEachProject('ghost-risk-sweep', () => recomputeGhostRiskBatch({ limit }))
+      .catch((e) => logger.warn(`[ghost-risk-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[ghost-risk-sweep] scheduler enabled (every ${everyMs / 1000}s, ${limit}/tick, all projects)`);
 }
 
 // Activity reminders. Frequent tick that turns scheduled CRM activities (call /

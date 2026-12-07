@@ -23,6 +23,7 @@ import { dispatchActivityReminders, dispatchUpcomingActivityReminders } from '..
 import { runScheduledTasks, runProactiveNudges } from '../services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from '../services/crm/ai/callRecordingPull.service';
 import { runRetentionPurge } from '../services/crm/retention.service';
+import { recomputeGhostRiskBatch } from '../services/crm/ai/coldLeadRisk.service';
 import {
   pullEvents as pullGoogleEvents,
   isConfigured as googleConfigured,
@@ -723,6 +724,32 @@ router.post('/finance-invoice-reminders', requireEdgeSecret, async (req, res) =>
     res.json({ success: true, data: result });
   } catch (err: any) {
     logger.error(`[cron] finance-invoice-reminders crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/cold-lead-risk-sweep
+ *
+ * Module 3 (cold-lead / ghosting prediction): recomputes ghost_risk_score /
+ * ghost_risk_reason on up to `limit` open leads per tick (across every org in
+ * the targeted project, like recompute-win-prob), so the dashboard can sort
+ * list views by "at risk of going cold" without an AI call per page view.
+ * Pure stats (see coldLeadRisk.service.ts) — no LLM cost. Idempotent and
+ * cheap to re-run; a tenant whose whole backlog doesn't fit in one `limit`
+ * just gets covered progressively across ticks since this always starts
+ * from the lowest lead id (no cursor persisted server-side). Schedule every
+ * few minutes. Also runs as an in-process tick (see server.ts). Body:
+ * { limit?: number (default 300, cap 1000), all_projects?, project? }.
+ */
+router.post('/cold-lead-risk-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { limit?: number; all_projects?: boolean; project?: string };
+    const limit = Math.min(1000, Math.max(1, Number(body.limit) || 300));
+    const out = await runForRequestedProjects(body, () => recomputeGhostRiskBatch({ limit }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] cold-lead-risk-sweep crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
