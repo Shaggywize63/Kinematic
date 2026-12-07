@@ -315,9 +315,14 @@ router.post('/purge-retention', requireEdgeSecret, async (req, res) => {
  * appear in Kinematic even when the rep never opens the activities page.
  *
  * Schedule via pg_cron + the edge-function caller like the other jobs (every
- * few minutes). Body: { limit?: number } — reps processed per tick (default
- * 200, cap 500). Sequential + best-effort per rep so one bad token never
- * fails the batch.
+ * few minutes), with `{ all_projects: true }` — like the other multi-tenant
+ * jobs below, this fans out per project via runForRequestedProjects rather
+ * than running once against whichever project the out-of-request fallback
+ * resolves to (always the default/Tata project in production — see
+ * fallbackProjectKey() in lib/projects.ts), so every tenant's reps actually
+ * get pulled, not just Tata's. Body: { project?, all_projects?, limit?:
+ * number } — reps processed per tick, per project (default 200, cap 500).
+ * Sequential + best-effort per rep so one bad token never fails the batch.
  */
 router.post('/sync-google-calendars', requireEdgeSecret, async (req, res) => {
   try {
@@ -325,35 +330,41 @@ router.post('/sync-google-calendars', requireEdgeSecret, async (req, res) => {
       return res.json({ success: true, data: { skipped: 'not_configured' } });
     }
     const limit = Math.min(500, Math.max(1, Number((req.body ?? {}).limit) || 200));
-    const { data: rows, error } = await supabaseAdmin
-      .from('user_google_integrations')
-      .select('user_id, org_id')
-      .limit(limit);
-    if (error) throw new Error(error.message);
-
-    let users = 0, imported = 0, updated = 0, cancelled = 0;
-    for (const row of (rows ?? []) as Array<{ user_id: string; org_id: string }>) {
-      try {
-        const r = await pullGoogleEvents(row.org_id, row.user_id);
-        users += 1;
-        imported += r.imported; updated += r.updated; cancelled += r.cancelled;
-      } catch (e: any) {
-        logger.warn(`[cron] google pull failed for ${row.user_id}: ${e?.message || e}`);
-      }
-    }
-    res.json({ success: true, data: { users, imported, updated, cancelled } });
+    const result = await runForRequestedProjects(req.body ?? {}, () => syncGoogleCalendarsForProject(limit));
+    res.json({ success: true, data: result });
   } catch (err: any) {
     logger.error(`[cron] sync-google-calendars crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
 
+async function syncGoogleCalendarsForProject(limit: number) {
+  const { data: rows, error } = await supabaseAdmin
+    .from('user_google_integrations')
+    .select('user_id, org_id')
+    .limit(limit);
+  if (error) throw new Error(error.message);
+
+  let users = 0, imported = 0, updated = 0, cancelled = 0;
+  for (const row of (rows ?? []) as Array<{ user_id: string; org_id: string }>) {
+    try {
+      const r = await pullGoogleEvents(row.org_id, row.user_id);
+      users += 1;
+      imported += r.imported; updated += r.updated; cancelled += r.cancelled;
+    } catch (e: any) {
+      logger.warn(`[cron] google pull failed for ${row.user_id}: ${e?.message || e}`);
+    }
+  }
+  return { users, imported, updated, cancelled };
+}
+
 /**
  * POST /api/v1/cron/sync-outlook-calendars
  *
  * Inbound half of the two-way Outlook Calendar sync — mirrors
- * /sync-google-calendars exactly (see its docstring), against
- * user_microsoft_integrations instead. Schedule it alongside the Google job.
+ * /sync-google-calendars exactly (see its docstring, multi-tenant fan-out
+ * included), against user_microsoft_integrations instead. Schedule it
+ * alongside the Google job.
  */
 router.post('/sync-outlook-calendars', requireEdgeSecret, async (req, res) => {
   try {
@@ -361,28 +372,33 @@ router.post('/sync-outlook-calendars', requireEdgeSecret, async (req, res) => {
       return res.json({ success: true, data: { skipped: 'not_configured' } });
     }
     const limit = Math.min(500, Math.max(1, Number((req.body ?? {}).limit) || 200));
-    const { data: rows, error } = await supabaseAdmin
-      .from('user_microsoft_integrations')
-      .select('user_id, org_id')
-      .limit(limit);
-    if (error) throw new Error(error.message);
-
-    let users = 0, imported = 0, updated = 0, cancelled = 0;
-    for (const row of (rows ?? []) as Array<{ user_id: string; org_id: string }>) {
-      try {
-        const r = await pullOutlookEvents(row.org_id, row.user_id);
-        users += 1;
-        imported += r.imported; updated += r.updated; cancelled += r.cancelled;
-      } catch (e: any) {
-        logger.warn(`[cron] outlook pull failed for ${row.user_id}: ${e?.message || e}`);
-      }
-    }
-    res.json({ success: true, data: { users, imported, updated, cancelled } });
+    const result = await runForRequestedProjects(req.body ?? {}, () => syncOutlookCalendarsForProject(limit));
+    res.json({ success: true, data: result });
   } catch (err: any) {
     logger.error(`[cron] sync-outlook-calendars crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
+
+async function syncOutlookCalendarsForProject(limit: number) {
+  const { data: rows, error } = await supabaseAdmin
+    .from('user_microsoft_integrations')
+    .select('user_id, org_id')
+    .limit(limit);
+  if (error) throw new Error(error.message);
+
+  let users = 0, imported = 0, updated = 0, cancelled = 0;
+  for (const row of (rows ?? []) as Array<{ user_id: string; org_id: string }>) {
+    try {
+      const r = await pullOutlookEvents(row.org_id, row.user_id);
+      users += 1;
+      imported += r.imported; updated += r.updated; cancelled += r.cancelled;
+    } catch (e: any) {
+      logger.warn(`[cron] outlook pull failed for ${row.user_id}: ${e?.message || e}`);
+    }
+  }
+  return { users, imported, updated, cancelled };
+}
 
 /**
  * POST /api/v1/cron/sync-gmail-threads
