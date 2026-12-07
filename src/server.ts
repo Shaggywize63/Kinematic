@@ -20,6 +20,7 @@ import { dispatchInvoiceRenewalReminders } from './services/finance/recurringRem
 import { runScheduledTasks, runProactiveNudges } from './services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.service';
 import { recomputeGhostRiskBatch } from './services/crm/ai/coldLeadRisk.service';
+import { sweepAbandonedPrequalSessions } from './services/crm/ai/leadPrequal.service';
 import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
 import { knownProjectKeys, runWithProject } from './lib/projects';
@@ -291,6 +292,24 @@ if (String(process.env.CRM_GHOST_RISK_SWEEP_ENABLED ?? 'true').toLowerCase() !==
       .catch((e) => logger.warn(`[ghost-risk-sweep] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[ghost-risk-sweep] scheduler enabled (every ${everyMs / 1000}s, ${limit}/tick, all projects)`);
+}
+
+// Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual
+// sessions 'abandoned' once nothing has been heard from the lead for 48h (see
+// leadPrequal.service.ts). Also reachable via the
+// /api/v1/cron/lead-prequal-abandon-sweep endpoint. Toggle with
+// CRM_PREQUAL_ABANDON_SWEEP_ENABLED=false; tune with
+// CRM_PREQUAL_ABANDON_SWEEP_INTERVAL_SEC (default 3600s — this only needs to
+// run hourly, not every few minutes like the ghost-risk sweep) and
+// CRM_PREQUAL_ABANDON_SWEEP_LIMIT (default 300).
+if (String(process.env.CRM_PREQUAL_ABANDON_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_PREQUAL_ABANDON_SWEEP_INTERVAL_SEC ?? 3600)) * 1000;
+  const limit = Math.max(1, Number(process.env.CRM_PREQUAL_ABANDON_SWEEP_LIMIT) || 300);
+  setInterval(() => {
+    forEachProject('prequal-abandon-sweep', () => sweepAbandonedPrequalSessions({ limit }))
+      .catch((e) => logger.warn(`[prequal-abandon-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[prequal-abandon-sweep] scheduler enabled (every ${everyMs / 1000}s, ${limit}/tick, all projects)`);
 }
 
 // Activity reminders. Frequent tick that turns scheduled CRM activities (call /

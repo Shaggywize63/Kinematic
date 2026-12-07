@@ -24,6 +24,7 @@ import { runScheduledTasks, runProactiveNudges } from '../services/crm/ai/kiniSc
 import { reconcileCallRecordings } from '../services/crm/ai/callRecordingPull.service';
 import { runRetentionPurge } from '../services/crm/retention.service';
 import { recomputeGhostRiskBatch } from '../services/crm/ai/coldLeadRisk.service';
+import { sweepAbandonedPrequalSessions } from '../services/crm/ai/leadPrequal.service';
 import {
   pullEvents as pullGoogleEvents,
   isConfigured as googleConfigured,
@@ -750,6 +751,29 @@ router.post('/cold-lead-risk-sweep', requireEdgeSecret, async (req, res) => {
     res.json({ success: true, data: out });
   } catch (err: any) {
     logger.error(`[cron] cold-lead-risk-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/lead-prequal-abandon-sweep
+ *
+ * Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual
+ * sessions 'abandoned' once nothing has been heard from the lead for 48h, so
+ * a lead who stops replying doesn't block a fresh conversation being started
+ * later (at most one ACTIVE session per lead) or sit on the dashboard as
+ * "in progress" forever. See leadPrequal.service.ts. Also runs as an
+ * in-process tick (see server.ts). Body: { limit?: number (default 300, cap
+ * 1000), all_projects?, project? }.
+ */
+router.post('/lead-prequal-abandon-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { limit?: number; all_projects?: boolean; project?: string };
+    const limit = Math.min(1000, Math.max(1, Number(body.limit) || 300));
+    const out = await runForRequestedProjects(body, () => sweepAbandonedPrequalSessions({ limit }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] lead-prequal-abandon-sweep crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
