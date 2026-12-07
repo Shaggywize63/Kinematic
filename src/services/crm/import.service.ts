@@ -32,6 +32,26 @@ const MAX_PERSISTED_ROWS = 10_000;
 
 const IMPORT_SOURCE_NAME = 'Excel/CSV Import';
 
+/**
+ * How an import run is reported, in ONE place.
+ *
+ * The background finaliser and getJob's self-heal both have to answer "did this
+ * work?", and they used to answer differently. The heal reported `skipped` as
+ * `merged` and always said 'completed', so a file where every row was rejected
+ * came back as "completed — 101 merged". That reads as success, and an operator
+ * acted on it: they believed 101 leads were in the CRM when none were.
+ *
+ * The rule: nothing created and nothing merged means nothing reached the CRM,
+ * which is a failure however the rows were lost.
+ */
+export function importOutcome(args: { total: number; created: number; merged: number; errorCount: number }) {
+  const { total, created, merged, errorCount } = args;
+  return {
+    status: (total > 0 && created + merged === 0 ? 'failed' : 'completed') as 'failed' | 'completed',
+    summary: { total, created, merged, error_count: errorCount },
+  };
+}
+
 export async function uploadFile(org_id: string, user_id: string | undefined, fileName: string, buffer: Buffer): Promise<{ job_id: string; headers: string[]; sample: Record<string, unknown>[]; suggested_mapping: Record<string, string> }> {
   const { headers, rows } = await parseHeadersAndSample(fileName, buffer);
   const suggested = await suggestMapping(org_id, headers);
@@ -63,53 +83,146 @@ export async function uploadFile(org_id: string, user_id: string | undefined, fi
   return { job_id: data.id, headers, sample: capped.slice(0, 25), suggested_mapping: suggested };
 }
 
-async function parseHeadersAndSample(fileName: string, buffer: Buffer): Promise<{ headers: string[]; rows: Record<string, unknown>[] }> {
+/**
+ * Which row holds the column names.
+ *
+ * Row 1 is NOT a safe assumption. A real-world sheet routinely opens with a
+ * title and a note to whoever fills it in:
+ *
+ *     A1: All contacts – master list
+ *     A2: Yellow columns are yours to fill as you send mails / call.
+ *     A3: S.No | Region | City | Company | Contact Person | Phone | Email | …
+ *
+ * Taking row 1 gave a single column called "All contacts – master list", an
+ * empty mapping, and then every data row rejected as "No name, email, or
+ * phone" — an error that blames the data for a header that was simply read in
+ * the wrong place. One such file lost 99 rows; a second lost 62 the same day.
+ *
+ * So score the first few rows and pick the best candidate. The signals, in the
+ * order they matter: how many cells map to a field we actually import, how many
+ * non-empty cells there are, and whether the cells read like labels rather than
+ * prose. A title row scores 0 on the first and 1 on the second; the real header
+ * wins comfortably. Ties go to the EARLIER row, so a well-formed file whose
+ * first row is already the header is unaffected.
+ */
+const HEADER_SEARCH_DEPTH = 15;
+
+export function pickHeaderRow(matrix: string[][]): number {
+  let bestIdx = 0;
+  let bestScore = -1;
+  for (let i = 0; i < Math.min(matrix.length, HEADER_SEARCH_DEPTH); i++) {
+    const cells = (matrix[i] ?? []).map((c) => (c ?? '').trim());
+    const filled = cells.filter(Boolean);
+    if (filled.length < 2) continue;                 // a title line is one cell
+    // Cells that look like labels: short, and not a sentence.
+    const labelish = filled.filter((c) => c.length <= 60 && !/[.!?]\s/.test(c)).length;
+    // Cells our heuristic can actually place. This is what separates a header
+    // from an incidental two-cell line of prose.
+    const mappable = filled.filter((c) => canonicalForHeader(c) !== null).length;
+    const distinct = new Set(filled.map((c) => c.toLowerCase())).size;
+    const score = mappable * 10 + labelish * 2 + distinct;
+    if (score > bestScore) { bestScore = score; bestIdx = i; }
+  }
+  return bestScore < 0 ? 0 : bestIdx;
+}
+
+/** Build row objects from a matrix, given the header row's index. */
+function matrixToRows(matrix: string[][], headerIdx: number, raw?: unknown[][]): { headers: string[]; rows: Record<string, unknown>[] } {
+  const headers = (matrix[headerIdx] ?? []).map((c) => (c ?? '').trim());
+  const rows: Record<string, unknown>[] = [];
+  for (let i = headerIdx + 1; i < matrix.length; i++) {
+    const source = raw?.[i] ?? matrix[i];
+    if (!source || !source.some((c) => c !== null && c !== undefined && String(c).trim() !== '')) continue;
+    const r: Record<string, unknown> = {};
+    headers.forEach((h, c) => { if (h) r[h] = source[c]; });
+    rows.push(r);
+  }
+  return { headers: headers.filter(Boolean), rows };
+}
+
+export async function parseHeadersAndSample(fileName: string, buffer: Buffer): Promise<{ headers: string[]; rows: Record<string, unknown>[] }> {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.csv') || lower.endsWith('.tsv')) {
-    const records = parse(buffer.toString('utf-8'), { columns: true, skip_empty_lines: true, trim: true, bom: true });
-    const headers = records.length ? Object.keys(records[0]) : [];
-    return { headers, rows: records as Record<string, unknown>[] };
+    // Parsed WITHOUT `columns: true` so the header row is chosen below rather
+    // than assumed to be the first line.
+    const matrix = parse(buffer.toString('utf-8'), {
+      columns: false, skip_empty_lines: true, trim: true, bom: true, relax_column_count: true,
+    }) as string[][];
+    return matrixToRows(matrix, pickHeaderRow(matrix));
   }
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
     const wb = new ExcelJS.Workbook();
     // exceljs's typings expect a strict ArrayBuffer; Node's Buffer is a Uint8Array view over one.
     await wb.xlsx.load(buffer as unknown as ArrayBuffer);
     const ws = wb.worksheets[0];
-    const headers: string[] = [];
-    const headerRow = ws.getRow(1);
-    headerRow.eachCell((cell, idx) => { headers[idx - 1] = String(cell.value ?? '').trim(); });
-    const rows: Record<string, unknown>[] = [];
-    ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-      if (rowNumber === 1) return;
-      const r: Record<string, unknown> = {};
-      row.eachCell((cell, idx) => { r[headers[idx - 1]] = cell.value; });
-      rows.push(r);
+    const width = ws.columnCount;
+    const text: string[][] = [];
+    const raw: unknown[][] = [];
+    ws.eachRow({ includeEmpty: true }, (row, rowNumber) => {
+      const t: string[] = [];
+      const v: unknown[] = [];
+      for (let c = 1; c <= width; c++) {
+        const cell = row.getCell(c);
+        v[c - 1] = cell.value;
+        // A cell can hold rich text or a formula result, neither of which
+        // stringifies usefully on its own.
+        const val: unknown = cell.value && typeof cell.value === 'object' && 'result' in (cell.value as object)
+          ? (cell.value as { result?: unknown }).result
+          : cell.value && typeof cell.value === 'object' && 'richText' in (cell.value as object)
+            ? (cell.value as { richText: { text: string }[] }).richText.map((p) => p.text).join('')
+            : cell.value;
+        t[c - 1] = val === null || val === undefined ? '' : String(val).trim();
+      }
+      text[rowNumber - 1] = t;
+      raw[rowNumber - 1] = v;
     });
-    return { headers, rows };
+    const dense = text.map((r) => r ?? []);
+    return matrixToRows(dense, pickHeaderRow(dense), raw);
   }
   throw new AppError(400, 'Only .csv, .tsv, .xlsx supported', 'UNSUPPORTED');
+}
+
+/**
+ * One header → canonical field, by name alone. Extracted so the header-row
+ * detector above and the mapping suggester below agree on what "looks like a
+ * column we import" means — if they disagreed, the detector could pick a row
+ * the mapper then refuses to map.
+ */
+export function canonicalForHeader(header: string): string | null {
+  const k = header.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!k) return null;
+  if (/^(firstname|fname|givenname|first)$/.test(k)) return 'first_name';
+  if (/^(lastname|lname|surname|familyname|last)$/.test(k)) return 'last_name';
+  // Owner / assignee email MUST be checked before the generic email rule,
+  // otherwise "owner_email" collapses onto `email` and the lead loses its
+  // assignment (every imported lead then falls back to the importer).
+  if (/(owner|assignee|assignedto|leadowner|repemail|salesrep)/.test(k) && /(email|mail)/.test(k)) return 'owner_email';
+  if (/^(owneremail|leadowner|assignee|assignedto)$/.test(k)) return 'owner_email';
+  if (/(email|mail)/.test(k)) return 'email';
+  if (/(phone|mobile|tel)/.test(k)) return 'phone';
+  if (/(company|org|account|business)/.test(k)) return 'company';
+  // "Designation" is the usual Indian-English header for a job title.
+  if (/(title|role|position|jobtitle|designation)/.test(k)) return 'title';
+  if (/(country)/.test(k)) return 'country';
+  if (/(city|town)/.test(k)) return 'city';
+  if (/(industry|vertical|sector)/.test(k)) return 'industry';
+  if (/(source|channel)/.test(k)) return 'source';
+  if (/(note|comment|description)/.test(k)) return 'notes';
+  // Not in the heuristic's own list, but unmistakable as a column name and a
+  // strong vote that this row is the header rather than a title.
+  if (/^(contactperson|contactname|personname|name|fullname)$/.test(k)) return 'first_name';
+  if (/^(address|addressline1|street)$/.test(k)) return 'address_line1';
+  // Deliberately NOT `region`: in Indian lists "Region" is as often a city or a
+  // sales territory as a state, so leave it for the operator to place.
+  if (/^(state|province)$/.test(k)) return 'state';
+  return null;
 }
 
 async function suggestMapping(org_id: string, headers: string[]): Promise<Record<string, string>> {
   const heuristic: Record<string, string> = {};
   for (const h of headers) {
-    const k = h.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (/^(firstname|fname|givenname|first)$/.test(k)) heuristic[h] = 'first_name';
-    else if (/^(lastname|lname|surname|familyname|last)$/.test(k)) heuristic[h] = 'last_name';
-    // Owner / assignee email MUST be checked before the generic email rule,
-    // otherwise "owner_email" collapses onto `email` and the lead loses its
-    // assignment (every imported lead then falls back to the importer).
-    else if (/(owner|assignee|assignedto|leadowner|repemail|salesrep)/.test(k) && /(email|mail)/.test(k)) heuristic[h] = 'owner_email';
-    else if (/^(owneremail|leadowner|assignee|assignedto)$/.test(k)) heuristic[h] = 'owner_email';
-    else if (/(email|mail)/.test(k)) heuristic[h] = 'email';
-    else if (/(phone|mobile|tel)/.test(k)) heuristic[h] = 'phone';
-    else if (/(company|org|account|business)/.test(k)) heuristic[h] = 'company';
-    else if (/(title|role|position|jobtitle)/.test(k)) heuristic[h] = 'title';
-    else if (/(country)/.test(k)) heuristic[h] = 'country';
-    else if (/(city|town)/.test(k)) heuristic[h] = 'city';
-    else if (/(industry|vertical|sector)/.test(k)) heuristic[h] = 'industry';
-    else if (/(source|channel)/.test(k)) heuristic[h] = 'source';
-    else if (/(note|comment|description)/.test(k)) heuristic[h] = 'notes';
+    const c = canonicalForHeader(h);
+    if (c) heuristic[h] = c;
   }
   // Fill remaining via LLM if any header is unmapped
   const unmapped = headers.filter(h => !heuristic[h]);
@@ -216,6 +329,33 @@ export async function commitJob(
 
   const stored = (job.data ?? {}) as { headers?: string[]; rows?: Record<string, unknown>[] };
   const rows = stored.rows ?? [];
+
+  // Refuse a file that cannot produce a single lead, and say WHY.
+  //
+  // findOrCreateLead needs at least one of name / email / phone, so if the
+  // mapping points at none of them every row will be rejected — and the old
+  // behaviour was to grind through the whole file and emit one "No name,
+  // email, or phone" per row. That blames the data for what is almost always
+  // a header that was read in the wrong place, and buries the real cause under
+  // a hundred identical messages.
+  const mapping = (job.mapping ?? {}) as Record<string, string>;
+  const targets = new Set(Object.values(mapping));
+  const hasIdentity = ['first_name', 'last_name', 'email', 'phone'].some((f) => targets.has(f));
+  if (rows.length > 0 && !hasIdentity) {
+    const headers = stored.headers ?? [];
+    const detail = headers.length
+      ? `The columns found were: ${headers.slice(0, 8).join(', ')}${headers.length > 8 ? ', …' : ''}.`
+      : 'No columns could be read from the file.';
+    const reason = `No column is mapped to a name, email or phone, so no lead can be created. ${detail} If your sheet starts with a title or instructions above the column names, delete those rows and upload again.`;
+    await supabaseAdmin.from('crm_import_jobs').update({
+      status: 'failed',
+      processed_rows: 0, inserted: 0, skipped: rows.length,
+      errors: [{ row: 0, reason }],
+      summary: { total: rows.length, created: 0, merged: 0, error_count: 1 },
+      data: null,
+    }).eq('id', job_id);
+    throw new AppError(400, reason, 'NO_IDENTITY_COLUMN');
+  }
 
   // Flip to running + reset counters so the FE's first poll sees a clean state.
   await supabaseAdmin.from('crm_import_jobs').update({
@@ -365,14 +505,16 @@ async function runCommitInBackground(
     }
   }
 
-  const summary = { total: rows.length, created, merged, error_count: errors.length };
+  // crm_import_jobs.status is enum-constrained to
+  // pending|mapping|previewing|running|completed|failed. Writing 'done'
+  // here used to fail the CHECK constraint silently — the entire final
+  // write got rolled back, the row stayed at status='running' with
+  // summary=null, and the FE polled forever.
+  const { status, summary } = importOutcome({
+    total: rows.length, created, merged, errorCount: errors.length,
+  });
   await supabaseAdmin.from('crm_import_jobs').update({
-    // crm_import_jobs.status is enum-constrained to
-    // pending|mapping|previewing|running|completed|failed. Writing 'done'
-    // here used to fail the CHECK constraint silently — the entire final
-    // write got rolled back, the row stayed at status='running' with
-    // summary=null, and the FE polled forever.
-    status: errors.length > 0 && created + merged === 0 ? 'failed' : 'completed',
+    status,
     processed_rows: rows.length,
     inserted: created,
     skipped: merged + errors.length,
@@ -398,18 +540,18 @@ export async function getJob(org_id: string, job_id: string) {
   const total = (row.total_rows as number) || 0;
   const processed = (row.processed_rows as number) || 0;
   if (row.status === 'running' && total > 0 && processed >= total && !row.summary) {
-    const summary = {
-      total,
-      created: row.inserted ?? 0,
-      merged: row.skipped ?? 0,
-      error_count: Array.isArray(row.errors) ? row.errors.length : 0,
-    };
+    const created = (row.inserted as number) ?? 0;
+    const errorCount = Array.isArray(row.errors) ? row.errors.length : 0;
+    // `skipped` is merged + errored, so it CANNOT be reported as `merged` —
+    // doing that is what turned a total failure into "completed, 101 merged".
+    const merged = Math.max(0, ((row.skipped as number) ?? 0) - errorCount);
+    const { status, summary } = importOutcome({ total, created, merged, errorCount });
     const { data: healed } = await supabaseAdmin
       .from('crm_import_jobs')
-      .update({ status: 'completed', summary, data: null })
+      .update({ status, summary, data: null })
       .eq('id', job_id).eq('org_id', org_id)
       .select('*').single();
-    return healed ?? { ...row, status: 'completed', summary };
+    return healed ?? { ...row, status, summary };
   }
   return data;
 }
