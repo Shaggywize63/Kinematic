@@ -161,6 +161,13 @@ router.post('/impersonate/start', requireAuth, async (req, res) => {
 });
 
 router.get('/project-for-email', ctrl.projectForEmail);
+// SSO (Phase 4 of the integrations plan) — public, web-dashboard-only, and
+// scoped to whichever projects/providers src/lib/sso.ts allows (Kinematic
+// only in this first cut). See the "SSO" block in auth.controller.ts for the
+// full three-step flow.
+router.get('/sso/providers', ctrl.ssoProviders);
+router.get('/sso/:provider/start', ctrl.ssoStart);
+router.post('/sso/:provider/complete', ctrl.ssoComplete);
 router.post('/login',   ctrl.login);
 // Self-service password reset — both public, no auth header. The
 // /auth catch-all in app.ts already exempts the whole /auth namespace

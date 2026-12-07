@@ -19,7 +19,7 @@ import { getOrgAnthropicKey, getKiniDomainContext } from './ai/orgAiContext';
 import { sendWhatsapp } from './whatsapp.service';
 import { sendEmail } from './emails.service';
 
-const BUCKET = process.env.SUPABASE_PROPOSAL_BUCKET || 'proposals';
+const BUCKET = process.env.DATA_API_PROPOSAL_BUCKET || 'proposals';
 const SIGNED_TTL = 7 * 24 * 60 * 60; // 7 days — long enough for a WhatsApp/email recipient
 
 /**

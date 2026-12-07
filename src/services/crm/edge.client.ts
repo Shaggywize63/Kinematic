@@ -1,8 +1,8 @@
 /**
  * Helper for invoking Supabase Edge Functions from the API server.
  */
-const baseUrl = process.env.SUPABASE_EDGE_FUNCTIONS_URL;
-const secret = process.env.SUPABASE_EDGE_SECRET;
+const baseUrl = process.env.DATA_API_EDGE_FUNCTIONS_URL;
+const secret = process.env.DATA_API_EDGE_SECRET;
 
 export async function triggerEdgeFunction(name: string, payload: Record<string, unknown>): Promise<unknown> {
   if (!baseUrl) return null;

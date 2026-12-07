@@ -4339,6 +4339,17 @@ activities.post('/', idempotency, wrap(async (req, res) => {
       }
     } catch (e) { console.warn('[googleCalendar] post-create hook failed', (e as Error).message); }
   })();
+  // Same side-effect, Outlook Calendar — independent of the Google hook
+  // above (a rep can have either, both, or neither connected).
+  void (async () => {
+    try {
+      const { pushActivity } = await import('../services/integrations/outlookCalendar.service');
+      const evId = await pushActivity(orgId(req), created as any);
+      if (evId) {
+        await supabaseAdmin.from('crm_activities').update({ outlook_event_id: evId }).eq('id', created.id);
+      }
+    } catch (e) { console.warn('[outlookCalendar] post-create hook failed', (e as Error).message); }
+  })();
   const [createdOut] = await activityExtras.stampAssignees([await stampOwnerName(created)] as Record<string, any>[]);
   res.status(201).json(createdOut);
 }));
@@ -4418,6 +4429,15 @@ activities.patch('/:id', wrap(async (req, res) => {
       }
     } catch (e) { console.warn('[googleCalendar] post-update hook failed', (e as Error).message); }
   })();
+  void (async () => {
+    try {
+      const { pushActivity } = await import('../services/integrations/outlookCalendar.service');
+      const evId = await pushActivity(orgId(req), updated as any);
+      if (evId && evId !== updated.outlook_event_id) {
+        await supabaseAdmin.from('crm_activities').update({ outlook_event_id: evId }).eq('id', updated.id);
+      }
+    } catch (e) { console.warn('[outlookCalendar] post-update hook failed', (e as Error).message); }
+  })();
   const [updatedOut] = await activityExtras.stampAssignees([await stampOwnerName(updated)] as Record<string, any>[]);
   res.json(updatedOut);
 }));
@@ -4431,6 +4451,12 @@ activities.delete('/:id', wrap(async (req, res) => {
       const { deleteActivity } = await import('../services/integrations/googleCalendar.service');
       await deleteActivity(orgId(req), existing as any);
     } catch (e) { console.warn('[googleCalendar] post-delete hook failed', (e as Error).message); }
+  })();
+  void (async () => {
+    try {
+      const { deleteActivity } = await import('../services/integrations/outlookCalendar.service');
+      await deleteActivity(orgId(req), existing as any);
+    } catch (e) { console.warn('[outlookCalendar] post-delete hook failed', (e as Error).message); }
   })();
   res.status(204).end();
 }));

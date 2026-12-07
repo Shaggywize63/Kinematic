@@ -21,7 +21,7 @@ import { getConversationPersona, getOrgAnthropicKey } from './orgAiContext';
 
 export interface Actor { id: string; org_id: string; client_id?: string | null; role?: string | null }
 
-const BUCKET = process.env.SUPABASE_CONVERSATION_BUCKET || 'conversation-audio';
+const BUCKET = process.env.DATA_API_CONVERSATION_BUCKET || 'conversation-audio';
 const MODEL = process.env.CONVERSATION_INTEL_MODEL || 'claude-haiku-4-5';
 const PLAYBACK_TTL = 60 * 60; // 1h signed URL for playback / Sarvam ingest
 

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { supabaseAdmin } from '../lib/supabase';
 import { logger } from '../lib/logger';
 
-const BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'distribution';
+const BUCKET = process.env.DATA_API_STORAGE_BUCKET || 'distribution';
 const SIGN_TTL_SEC = 5 * 60;
 
 /**
@@ -39,7 +39,7 @@ export async function signUpload(orgId: string, kind: UploadKind, ext = 'jpg') {
     token: data.token,
     bucket: BUCKET,
     path,
-    public_url: `${process.env.SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${path}`,
+    public_url: `${process.env.DATA_API_URL}/storage/v1/object/public/${BUCKET}/${path}`,
     expires_in: SIGN_TTL_SEC,
   };
 }
@@ -50,7 +50,7 @@ export async function signUpload(orgId: string, kind: UploadKind, ext = 'jpg') {
  */
 export function isOurUploadUrl(url: string, orgId: string, kind?: UploadKind): boolean {
   if (!url || typeof url !== 'string') return false;
-  const expectedPrefix = `${process.env.SUPABASE_URL}/storage/v1/object/public/${BUCKET}/org/${orgId}/distribution/`;
+  const expectedPrefix = `${process.env.DATA_API_URL}/storage/v1/object/public/${BUCKET}/org/${orgId}/distribution/`;
   if (!url.startsWith(expectedPrefix)) return false;
   if (kind && !url.startsWith(expectedPrefix + kind + '/')) return false;
   return true;

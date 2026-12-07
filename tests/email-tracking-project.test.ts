@@ -5,9 +5,9 @@
  * open is looked up in the default (Tata) DB, not found, and silently dropped
  * ("Opened 0" in the campaign report).
  */
-process.env.KINEMATIC_SUPABASE_URL = 'http://kinematic.test';
-process.env.KINEMATIC_SUPABASE_ANON_KEY = 'k-anon';
-process.env.KINEMATIC_SUPABASE_SERVICE_ROLE_KEY = 'k-service';
+process.env.KINEMATIC_DATA_API_URL = 'http://kinematic.test';
+process.env.KINEMATIC_DATA_API_ANON_KEY = 'k-anon';
+process.env.KINEMATIC_DATA_API_SERVICE_ROLE_KEY = 'k-service';
 
 const probes: string[] = [];
 // token -> project url that "owns" it
@@ -46,7 +46,7 @@ describe('resolveProjectForEmailTrackingTokenAsync', () => {
   });
 
   it('finds a Tata (default) token in the default project', async () => {
-    owners['tok-tata'] = process.env.SUPABASE_URL as string;
+    owners['tok-tata'] = process.env.DATA_API_URL as string;
     expect(await resolveProjectForEmailTrackingTokenAsync('tok-tata')).toBe('default');
   });
 

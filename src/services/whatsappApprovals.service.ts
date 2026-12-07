@@ -65,7 +65,7 @@ export function approvalTarget(kind: string, data: unknown): { entity: ApprovalE
 // ── Button payloads ─────────────────────────────────────────────────────────────────────────────────────────────
 
 const secret = (): string =>
-  process.env.WHATSAPP_APPROVAL_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_JWT_SECRET || 'kinematic-wa-approvals';
+  process.env.WHATSAPP_APPROVAL_SECRET || process.env.DATA_API_SERVICE_ROLE_KEY || process.env.DATA_API_JWT_SECRET || 'kinematic-wa-approvals';
 
 function sign(entity: ApprovalEntity, id: string, action: 'a' | 'r', userId: string): string {
   return crypto.createHmac('sha256', secret()).update(`${ENTITY[entity].code}:${id}:${action}:${userId}`).digest('base64url').slice(0, 16);

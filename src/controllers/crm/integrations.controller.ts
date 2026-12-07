@@ -923,7 +923,7 @@ export const metaOAuthCallback = asyncHandler<Request>(async (req, res) => {
   if (!code || !state) { res.redirect(withParam(back, 'meta_error', 'missing_params')); return; }
 
   const jwtLib = await import('jsonwebtoken');
-  const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.SUPABASE_JWT_SECRET || 'dev-only-secret-replace-me';
+  const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.DATA_API_JWT_SECRET || 'dev-only-secret-replace-me';
   let payload: { uid?: string; oid?: string; pk?: string; cid?: string | null; kind?: string } | null = null;
   try { payload = jwtLib.default.verify(state, secret) as typeof payload; } catch { payload = null; }
   if (!payload || payload.kind !== 'meta_oauth' || !payload.uid || !payload.oid) {

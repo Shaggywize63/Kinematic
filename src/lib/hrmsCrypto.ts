@@ -27,7 +27,7 @@ const derived = new Map<string, Buffer>();
 
 function material(id: KeyId): string | null {
   if (id === 'k') return process.env.HRMS_DATA_KEY || null;
-  return process.env.CLIENT_CRED_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_JWT_SECRET || null;
+  return process.env.CLIENT_CRED_KEY || process.env.DATA_API_SERVICE_ROLE_KEY || process.env.DATA_API_JWT_SECRET || null;
 }
 
 function keyFor(id: KeyId): Buffer {

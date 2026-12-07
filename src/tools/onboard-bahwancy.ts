@@ -54,7 +54,7 @@ const PROJECT = 'kinematic';
 // would otherwise silently fall back to the `default` (Tata) project and write
 // to the wrong database. (Same guard gomant-setup uses.)
 if (!isKnownProject(PROJECT)) {
-  console.error('[onboard-bahwancy] the "kinematic" Supabase project is not configured (KINEMATIC_SUPABASE_URL / _ANON_KEY / _SERVICE_ROLE_KEY). Refusing to run against the wrong database.');
+  console.error('[onboard-bahwancy] the "kinematic" Supabase project is not configured (KINEMATIC_DATA_API_URL / _ANON_KEY / _SERVICE_ROLE_KEY). Refusing to run against the wrong database.');
   process.exit(1);
 }
 const db = adminClientFor(PROJECT); // kinematic service-role (bypasses RLS)

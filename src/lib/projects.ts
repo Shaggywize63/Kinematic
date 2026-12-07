@@ -10,7 +10,7 @@ import { jwtVerify, createRemoteJWKSet, JWTPayload, JWTVerifyResult } from 'jose
 // hard data isolation). Each request is routed to exactly one project, chosen
 // from the X-Kinematic-Project header (see middleware/withProject) and carried
 // through the request via AsyncLocalStorage. The DEFAULT project reuses the
-// existing SUPABASE_* env vars verbatim, so single-project deployments and all
+// existing DATA_API_* env vars verbatim, so single-project deployments and all
 // existing traffic (the Tata tenant + every mobile app, which never send the
 // header) behave byte-for-byte identically.
 // ─────────────────────────────────────────────────────────────────────────
@@ -32,40 +32,40 @@ export interface ProjectConfig {
 function buildRegistry(): Record<string, ProjectConfig> {
   const reg: Record<string, ProjectConfig> = {};
 
-  const url = process.env.SUPABASE_URL;
-  const anonKey = process.env.SUPABASE_ANON_KEY;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const url = process.env.DATA_API_URL;
+  const anonKey = process.env.DATA_API_ANON_KEY;
+  const serviceKey = process.env.DATA_API_SERVICE_ROLE_KEY;
   if (!url || !anonKey || !serviceKey) {
-    throw new Error('Missing Supabase environment variables (default project)');
+    throw new Error('Missing data-API environment variables (default project)');
   }
   reg[DEFAULT_PROJECT] = {
     key: DEFAULT_PROJECT,
     url,
     anonKey,
     serviceKey,
-    jwksUrl: process.env.SUPABASE_JWKS_URL || undefined,
-    jwtSecret: process.env.SUPABASE_JWT_SECRET || undefined,
-    storageBucket: process.env.SUPABASE_STORAGE_BUCKET || undefined,
-    edgeFunctionsUrl: process.env.SUPABASE_EDGE_FUNCTIONS_URL || undefined,
-    edgeSecret: process.env.SUPABASE_EDGE_SECRET || undefined,
+    jwksUrl: process.env.DATA_API_JWKS_URL || undefined,
+    jwtSecret: process.env.DATA_API_JWT_SECRET || undefined,
+    storageBucket: process.env.DATA_API_STORAGE_BUCKET || undefined,
+    edgeFunctionsUrl: process.env.DATA_API_EDGE_FUNCTIONS_URL || undefined,
+    edgeSecret: process.env.DATA_API_EDGE_SECRET || undefined,
   };
 
   // Additional projects are registered ONLY when fully configured, so a
   // deployment without these vars simply runs a single project (safe).
-  const kUrl = process.env.KINEMATIC_SUPABASE_URL;
-  const kAnon = process.env.KINEMATIC_SUPABASE_ANON_KEY;
-  const kService = process.env.KINEMATIC_SUPABASE_SERVICE_ROLE_KEY;
+  const kUrl = process.env.KINEMATIC_DATA_API_URL;
+  const kAnon = process.env.KINEMATIC_DATA_API_ANON_KEY;
+  const kService = process.env.KINEMATIC_DATA_API_SERVICE_ROLE_KEY;
   if (kUrl && kAnon && kService) {
     reg['kinematic'] = {
       key: 'kinematic',
       url: kUrl,
       anonKey: kAnon,
       serviceKey: kService,
-      jwksUrl: process.env.KINEMATIC_SUPABASE_JWKS_URL || undefined,
-      jwtSecret: process.env.KINEMATIC_SUPABASE_JWT_SECRET || undefined,
-      storageBucket: process.env.KINEMATIC_SUPABASE_STORAGE_BUCKET || undefined,
-      edgeFunctionsUrl: process.env.KINEMATIC_SUPABASE_EDGE_FUNCTIONS_URL || undefined,
-      edgeSecret: process.env.KINEMATIC_SUPABASE_EDGE_SECRET || undefined,
+      jwksUrl: process.env.KINEMATIC_DATA_API_JWKS_URL || undefined,
+      jwtSecret: process.env.KINEMATIC_DATA_API_JWT_SECRET || undefined,
+      storageBucket: process.env.KINEMATIC_DATA_API_STORAGE_BUCKET || undefined,
+      edgeFunctionsUrl: process.env.KINEMATIC_DATA_API_EDGE_FUNCTIONS_URL || undefined,
+      edgeSecret: process.env.KINEMATIC_DATA_API_EDGE_SECRET || undefined,
     };
   }
 

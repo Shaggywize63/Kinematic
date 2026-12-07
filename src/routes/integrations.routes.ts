@@ -26,6 +26,20 @@ import {
   pullEvents as pullGoogleEvents,
 } from '../services/integrations/googleCalendar.service';
 import {
+  buildAuthUrl as buildOutlookAuthUrl,
+  disconnect as disconnectOutlook,
+  getStatus as getOutlookStatus,
+  isConfigured as outlookConfigured,
+  pullEvents as pullOutlookEvents,
+} from '../services/integrations/outlookCalendar.service';
+import {
+  buildAuthUrl as buildGmailAuthUrl,
+  disconnect as disconnectGmail,
+  getStatus as getGmailStatus,
+  isConfigured as gmailConfigured,
+  pullThreads as pullGmailThreads,
+} from '../services/integrations/gmail.service';
+import {
   buildAuthUrl as buildMetaAuthUrl,
   isConfigured as metaConfigured,
 } from '../services/integrations/metaOAuth.service';
@@ -56,20 +70,33 @@ function reqUser(req: Request): { id: string; org_id: string } {
 
 function stateSecret(): string {
   return process.env.GOOGLE_OAUTH_STATE_SECRET
-      || process.env.SUPABASE_JWT_SECRET
+      || process.env.DATA_API_JWT_SECRET
       || 'dev-only-secret-replace-me';
+}
+
+// Mobile parity (Phase 5): the iOS/Android apps have no `/dashboard/...` to
+// return to, so they pass the app's own URL scheme instead. Validated
+// against this EXACT host (not just the `kinematic:` scheme) so `return`
+// can't be turned into an open redirect to an arbitrary deep link.
+const MOBILE_RETURN_RE = /^kinematic:\/\/integrations-connected(\?[a-zA-Z0-9=&_.-]*)?$/;
+
+/** The optional `?return=` query param, restricted to an in-app /dashboard/
+ *  path (web) or the mobile apps' own integrations-connected deep link —
+ *  never an arbitrary URL, so this can't be used as an open redirect. */
+function safeReturnPath(req: Request): string | undefined {
+  const raw = req.query.return;
+  if (typeof raw !== 'string') return undefined;
+  if (raw.startsWith('/dashboard/') || MOBILE_RETURN_RE.test(raw)) return raw;
+  return undefined;
 }
 
 // ── Google Calendar OAuth ────────────────────────────────────────────────
 router.get('/google/authorize', wrap(async (req, res) => {
   if (!googleConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
   const u = reqUser(req);
-  // Optional dashboard path to return to after consent (e.g. the email-campaign
-  // composer). Restricted to in-app /dashboard/ paths so it can't be used as an
-  // open redirect. Defaults (in the callback) to the Activities calendar view.
-  const ret = typeof req.query.return === 'string' && req.query.return.startsWith('/dashboard/')
-    ? req.query.return
-    : undefined;
+  // Optional path/deep-link to return to after consent — see safeReturnPath.
+  // Defaults (in the callback) to the Activities calendar view on web.
+  const ret = safeReturnPath(req);
   // Sign user + org + PROJECT into the state so the callback can map the code
   // back to the right rep AND write the token into the right Supabase project.
   // The callback is an unauthenticated Google redirect with no project header,
@@ -106,6 +133,92 @@ router.post('/google/sync', wrap(async (req, res) => {
   const status = await getGoogleStatus(u.id);
   if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0, cancelled: 0 });
   const counts = await pullGoogleEvents(u.org_id, u.id);
+  res.json({ connected: true, configured: true, ...counts });
+}));
+
+// ── Outlook Calendar OAuth ───────────────────────────────────────────────
+// Mirrors the Google Calendar block above exactly — same per-user, ungated
+// (no requireModule) opt-in, same state-JWT pattern pinning the project so
+// the unauthenticated Microsoft redirect callback can map back to the right
+// tenant. See services/integrations/outlookCalendar.service.ts for what
+// differs from Google under the hood.
+router.get('/outlook/authorize', wrap(async (req, res) => {
+  if (!outlookConfigured()) throw new AppError(500, 'Microsoft OAuth is not configured', 'NOT_CONFIGURED');
+  const u = reqUser(req);
+  const ret = safeReturnPath(req);
+  const state = jwt.sign(
+    { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'outlook_oauth', ...(ret ? { ret } : {}) },
+    stateSecret(),
+    { expiresIn: '10m' },
+  );
+  res.json({ url: buildOutlookAuthUrl(state) });
+}));
+
+router.get('/outlook/status', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!outlookConfigured()) return res.json({ connected: false, configured: false });
+  const s = await getOutlookStatus(u.id);
+  res.json({ ...s, configured: true });
+}));
+
+router.delete('/outlook', wrap(async (req, res) => {
+  const u = reqUser(req);
+  await disconnectOutlook(u.id);
+  res.status(204).end();
+}));
+
+// Pull the rep's recent + upcoming Outlook events into crm_activities (the
+// inbound half of the two-way sync). Idempotent, same trigger pattern as
+// /google/sync.
+router.post('/outlook/sync', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!outlookConfigured()) return res.json({ connected: false, configured: false, imported: 0, updated: 0, cancelled: 0 });
+  const status = await getOutlookStatus(u.id);
+  if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0, cancelled: 0 });
+  const counts = await pullOutlookEvents(u.org_id, u.id);
+  res.json({ connected: true, configured: true, ...counts });
+}));
+
+// ── Gmail sync OAuth ─────────────────────────────────────────────────────
+// A separate per-user connection from Google Calendar above — different
+// scopes (gmail.readonly/gmail.metadata, not calendar.events), so a rep's
+// existing Calendar connection does not imply Gmail is connected, and
+// vice versa. Shares the same Google OAuth app/callback (kind:
+// 'gmail_oauth' routes it in app.ts) — see gmail.service.ts.
+router.get('/gmail/authorize', wrap(async (req, res) => {
+  if (!gmailConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
+  const u = reqUser(req);
+  const ret = safeReturnPath(req);
+  const state = jwt.sign(
+    { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'gmail_oauth', ...(ret ? { ret } : {}) },
+    stateSecret(),
+    { expiresIn: '10m' },
+  );
+  res.json({ url: buildGmailAuthUrl(state) });
+}));
+
+router.get('/gmail/status', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!gmailConfigured()) return res.json({ connected: false, configured: false });
+  const s = await getGmailStatus(u.id);
+  res.json({ ...s, configured: true });
+}));
+
+router.delete('/gmail', wrap(async (req, res) => {
+  const u = reqUser(req);
+  await disconnectGmail(u.id);
+  res.status(204).end();
+}));
+
+// Pull the rep's recent Gmail threads into crm_activities as logged
+// `type: 'email'` activities. One-way (Gmail → CRM only) — there is no
+// push counterpart, unlike /google/sync and /outlook/sync.
+router.post('/gmail/sync', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!gmailConfigured()) return res.json({ connected: false, configured: false, imported: 0, updated: 0 });
+  const status = await getGmailStatus(u.id);
+  if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0 });
+  const counts = await pullGmailThreads(u.org_id, u.id);
   res.json({ connected: true, configured: true, ...counts });
 }));
 

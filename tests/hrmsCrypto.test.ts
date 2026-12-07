@@ -10,7 +10,7 @@ import {
 } from '../src/lib/hrmsCrypto';
 
 const KEY = 'unit-test-hrms-data-key-0123456789abcdef';
-const ENV_KEYS = ['HRMS_DATA_KEY', 'CLIENT_CRED_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_JWT_SECRET'] as const;
+const ENV_KEYS = ['HRMS_DATA_KEY', 'CLIENT_CRED_KEY', 'DATA_API_SERVICE_ROLE_KEY', 'DATA_API_JWT_SECRET'] as const;
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {

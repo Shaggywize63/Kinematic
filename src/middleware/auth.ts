@@ -388,7 +388,7 @@ export function invalidateAuthCache(predicate?: (u: AuthRequest['user']) => bool
 //   1. Asymmetric (RS256/ES256) via the project's JWKS — modern Signing Keys.
 //   2. Symmetric HS256 via the project's legacy shared secret.
 //      (Both are configured per project in lib/projects from {,KINEMATIC_}
-//       SUPABASE_JWKS_URL / SUPABASE_JWT_SECRET; jose caches + rotates JWKS.)
+//       DATA_API_JWKS_URL / DATA_API_JWT_SECRET; jose caches + rotates JWKS.)
 //   3. Network fallback to supabaseAdmin.auth.getUser for the current project —
 //      if local verify is unavailable OR rejects. Slower but always correct,
 //      and supabaseAdmin already points at the current project's gotrue.

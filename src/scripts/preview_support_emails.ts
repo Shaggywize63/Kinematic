@@ -12,10 +12,10 @@ import path from 'path';
 // The support service transitively loads lib/projects, which throws at module load when the default
 // project's Supabase vars are absent. Nothing here dials Supabase — the renderer is pure — so fill the
 // same placeholders the Jest setup uses, BEFORE the modules are required.
-process.env.SUPABASE_URL ||= 'http://localhost:54321';
-process.env.SUPABASE_ANON_KEY ||= 'preview-anon-key';
-process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'preview-service-role-key';
-process.env.SUPABASE_JWT_SECRET ||= 'preview-jwt-secret';
+process.env.DATA_API_URL ||= 'http://localhost:54321';
+process.env.DATA_API_ANON_KEY ||= 'preview-anon-key';
+process.env.DATA_API_SERVICE_ROLE_KEY ||= 'preview-service-role-key';
+process.env.DATA_API_JWT_SECRET ||= 'preview-jwt-secret';
 process.env.LOG_LEVEL ||= 'error';
 
 /* eslint-disable @typescript-eslint/no-var-requires */

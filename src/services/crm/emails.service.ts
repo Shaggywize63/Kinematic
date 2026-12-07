@@ -357,7 +357,7 @@ export async function renderTemplate(html: string, vars: Record<string, string |
  */
 function trackingSecret(): string {
   return process.env.CRM_TRACKING_SECRET
-    || process.env.SUPABASE_JWT_SECRET
+    || process.env.DATA_API_JWT_SECRET
     || process.env.GOOGLE_OAUTH_STATE_SECRET
     || 'kinematic-tracking-dev-secret';
 }

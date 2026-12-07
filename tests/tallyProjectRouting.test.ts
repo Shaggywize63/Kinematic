@@ -35,8 +35,8 @@ describe('resolvers (real projects.ts against fake tenants)', () => {
   let P: typeof import('../src/lib/projects');
   beforeAll(() => {
     process.env.NODE_ENV = 'production';
-    process.env.SUPABASE_URL = TATA; process.env.SUPABASE_ANON_KEY = 'a'; process.env.SUPABASE_SERVICE_ROLE_KEY = 's';
-    process.env.KINEMATIC_SUPABASE_URL = KIN; process.env.KINEMATIC_SUPABASE_ANON_KEY = 'a'; process.env.KINEMATIC_SUPABASE_SERVICE_ROLE_KEY = 's';
+    process.env.DATA_API_URL = TATA; process.env.DATA_API_ANON_KEY = 'a'; process.env.DATA_API_SERVICE_ROLE_KEY = 's';
+    process.env.KINEMATIC_DATA_API_URL = KIN; process.env.KINEMATIC_DATA_API_ANON_KEY = 'a'; process.env.KINEMATIC_DATA_API_SERVICE_ROLE_KEY = 's';
     jest.resetModules();
     P = require('../src/lib/projects');
   });
