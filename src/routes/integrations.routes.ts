@@ -70,7 +70,7 @@ function reqUser(req: Request): { id: string; org_id: string } {
 
 function stateSecret(): string {
   return process.env.GOOGLE_OAUTH_STATE_SECRET
-      || process.env.SUPABASE_JWT_SECRET
+      || process.env.DATA_API_JWT_SECRET
       || 'dev-only-secret-replace-me';
 }
 

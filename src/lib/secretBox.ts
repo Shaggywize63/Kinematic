@@ -13,8 +13,8 @@ const KEY = crypto
   .createHash('sha256')
   .update(
     process.env.CLIENT_CRED_KEY ||
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_JWT_SECRET ||
+      process.env.DATA_API_SERVICE_ROLE_KEY ||
+      process.env.DATA_API_JWT_SECRET ||
       'kinematic-insecure-fallback-key',
   )
   .digest();

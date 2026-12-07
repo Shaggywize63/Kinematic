@@ -13,7 +13,7 @@
  * and never duplicates. It is SAFE to run repeatedly.
  *
  * ── Run ──────────────────────────────────────────────────────────────────────
- *   The kinematic project must be configured in env (KINEMATIC_SUPABASE_URL +
+ *   The kinematic project must be configured in env (KINEMATIC_DATA_API_URL +
  *   service key) exactly as the API uses it.
  *
  *     npx ts-node src/scripts/seedSolarSeeds.ts

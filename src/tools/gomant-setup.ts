@@ -19,8 +19,8 @@
  * user_module_permissions), POST /clients/:id/packages grants whole packages only, and nothing writes
  * clients.settings.attendance_rules. It targets the KINEMATIC project (CLAUDE.md: default tenant), never
  * Tata, and refuses to run if the kinematic project is not configured (adminClientFor() would otherwise
- * silently fall back to the default = Tata project). Needs the backend's own env: SUPABASE_URL /
- * SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY and KINEMATIC_SUPABASE_URL / _ANON_KEY / _SERVICE_ROLE_KEY.
+ * silently fall back to the default = Tata project). Needs the backend's own env: DATA_API_URL /
+ * DATA_API_ANON_KEY / DATA_API_SERVICE_ROLE_KEY and KINEMATIC_DATA_API_URL / _ANON_KEY / _SERVICE_ROLE_KEY.
  *
  * WHAT IT DOES (every step is skipped when already done, so re-running changes nothing):
  *   0. Finds the client named "Gomant" (case-insensitive, trimmed) in `clients`. Zero or several live
@@ -322,10 +322,10 @@ async function connect(): Promise<{ db: SupabaseClient; host: string }> {
   try {
     projects = await import('../lib/projects');
   } catch (e: any) {
-    throw new Abort(`Could not load the project registry (${e?.message || e}). This tool needs the backend's env: SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY and KINEMATIC_SUPABASE_URL / KINEMATIC_SUPABASE_ANON_KEY / KINEMATIC_SUPABASE_SERVICE_ROLE_KEY.`);
+    throw new Abort(`Could not load the project registry (${e?.message || e}). This tool needs the backend's env: DATA_API_URL / DATA_API_ANON_KEY / DATA_API_SERVICE_ROLE_KEY and KINEMATIC_DATA_API_URL / KINEMATIC_DATA_API_ANON_KEY / KINEMATIC_DATA_API_SERVICE_ROLE_KEY.`);
   }
   if (!projects.isKnownProject(PROJECT)) {
-    throw new Abort(`Project "${PROJECT}" is not configured (set KINEMATIC_SUPABASE_URL, KINEMATIC_SUPABASE_ANON_KEY and KINEMATIC_SUPABASE_SERVICE_ROLE_KEY). Refusing to fall back to the default (Tata) project.`);
+    throw new Abort(`Project "${PROJECT}" is not configured (set KINEMATIC_DATA_API_URL, KINEMATIC_DATA_API_ANON_KEY and KINEMATIC_DATA_API_SERVICE_ROLE_KEY). Refusing to fall back to the default (Tata) project.`);
   }
   const cfg = projects.getProjectConfig(PROJECT);
   const def = projects.getProjectConfig(projects.DEFAULT_PROJECT);

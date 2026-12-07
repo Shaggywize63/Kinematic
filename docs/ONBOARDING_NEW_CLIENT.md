@@ -53,15 +53,20 @@ setup; steps 1–6 should eventually be wrapped in a script.
   no secret and can be scheduled directly.
 
 ## 6. Register the project with the apps
-- **Backend** env (Railway): `KINEMATIC_SUPABASE_URL / ANON_KEY /
-  SERVICE_ROLE_KEY / JWKS_URL / JWT_SECRET / STORAGE_BUCKET / EDGE_*`.
-  (Use a distinct env-var prefix per client; the registry in
-  `src/lib/projects.ts` reads them.)
+- **Backend** env: `KINEMATIC_DATA_API_URL / ANON_KEY /
+  SERVICE_ROLE_KEY / JWKS_URL / JWT_SECRET / STORAGE_BUCKET / EDGE_*`
+  (renamed from the `KINEMATIC_SUPABASE_*` family in Dec 2026, see
+  `docs/SUPABASE_DEPENDENCY.md`). (Use a distinct env-var prefix per client;
+  the registry in `src/lib/projects.ts` reads them. NOTE: this section still
+  says "Railway" — the backend has since moved to AWS ECS, see this repo's
+  own CLAUDE.md; verify the actual deploy target before following this step.)
 - **Directory**: add the client's emails/domain to `PROJECT_EMAIL_DIRECTORY`
   (exact email, preferred) or `PROJECT_DOMAIN_DIRECTORY`, mapping to the
   project key. Unmapped emails fall through to the default project.
-- **Dashboard** env (Vercel): `NEXT_PUBLIC_KINEMATIC_SUPABASE_URL /
-  _ANON_KEY` and `KINEMATIC_SUPABASE_SERVICE_ROLE_KEY`; the project host is
+- **Dashboard** env (NOTE: still says "Vercel" below — the dashboard has
+  since moved to AWS Amplify, see `kinematic-dashboard`'s CLAUDE.md; verify
+  before following this step): `NEXT_PUBLIC_KINEMATIC_DATA_API_URL /
+  _ANON_KEY` and `KINEMATIC_DATA_API_SERVICE_ROLE_KEY`; the project host is
   already allowlisted in the CSP `connect-src`.
 
 ## 7. Ongoing: develop in staging, promote to production

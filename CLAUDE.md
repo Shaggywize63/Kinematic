@@ -1,7 +1,9 @@
 # Kinematic Backend — Agent Guide
 
-Express + TypeScript API over **self-hosted Supabase on AWS** (see "Where the data lives" below —
-there are no supabase.com cloud projects).
+Express + TypeScript API over **self-hosted Supabase (PostgREST + GoTrue + storage-api) on AWS**
+(see "Where the data lives" below — there are no supabase.com cloud projects; everything runs on
+our own ECS/RDS). The public hostnames and env vars were renamed off "supabase" in Dec 2026 — see
+`docs/SUPABASE_DEPENDENCY.md` — but the OSS software itself is still Supabase's components.
 Consumed by the web dashboard (`kinematic-dashboard`), iOS (`Kinematic-iOS`) and
 Android (`Kinematic-App`) apps.
 
@@ -26,10 +28,15 @@ Everything runs in AWS account `023620758744`, region `ap-south-1`, ECS cluster 
 | Service (ECS) | What it is | Public host |
 |---|---|---|
 | `kinematic-backend` | this API (task def `kinematic-backend`) | `api.kinematicapp.com` |
-| `kinematic-supabase` | **Kinematic tenant**: PostgREST + GoTrue + storage-api + nginx | `supabase-kinematic.kinematicapp.com` |
-| `kinematic-supabase-tata` | **Tata tenant**: same stack | `supabase-tata.kinematicapp.com` |
+| `kinematic-supabase` | **Kinematic tenant**: PostgREST + GoTrue + storage-api + nginx | `dataapi-kinematic.kinematicapp.com` (legacy alias `supabase-kinematic.kinematicapp.com` still resolves — never remove it, stored `file_url`s may contain it literally) |
+| `kinematic-supabase-tata` | **Tata tenant**: same stack | `dataapi-tata.kinematicapp.com` (legacy alias `supabase-tata.kinematicapp.com` still resolves, same reason) |
 
-- The backend reaches them via env `KINEMATIC_SUPABASE_URL` (Kinematic) and `SUPABASE_URL` (Tata).
+The ECS service/target-group names above still say "supabase" — that's an internal AWS resource
+id nobody outside this account sees, and renaming it means recreating the service, so it was left
+alone. Only the public hostnames and the env vars below were renamed.
+
+- The backend reaches them via env `KINEMATIC_DATA_API_URL` (Kinematic) and `DATA_API_URL` (Tata) —
+  renamed from `KINEMATIC_SUPABASE_URL`/`SUPABASE_URL` in Dec 2026; see `src/lib/projects.ts`.
 - Postgres is RDS `kinematic-mumbai-test` (Postgres 17, **database `kinematic`** for the Kinematic tenant,
   master user `kinematic_admin` with an AWS-managed secret `rds!db-…`). It is named "test" but is the live
   Kinematic database. **The Tata tenant is database `tata` on the SAME instance** (verified 3 Dec 2026), and its
@@ -58,7 +65,7 @@ PostgREST caches the schema, so after DDL send `NOTIFY pgrst, 'reload schema'`.
    (`sg-066697baa07f4e402`, public IP on so Docker Hub is reachable), read the result from the log stream,
    then deregister the task definition. Migrations must be additive and idempotent (`IF NOT EXISTS`).
 4. Verify through the API, not just SQL: query the new column/table via
-   `https://supabase-kinematic.kinematicapp.com/rest/v1/<table>?select=<col>&limit=1` with the service key.
+   `https://dataapi-kinematic.kinematicapp.com/rest/v1/<table>?select=<col>&limit=1` with the service key.
 
 ## Default tenant for changes — Kinematic, not Tata
 
