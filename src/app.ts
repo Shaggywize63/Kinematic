@@ -410,6 +410,23 @@ import { moduleGate } from './middleware/moduleGate';
 // "inbound-email") never collide with that router's `:id`-shaped paths.
 app.use(`${V1}/integrations`, integrationsPublicRoutes);
 
+// Mobile parity (Phase 5 of the integrations plan): the iOS/Android apps
+// have no `/dashboard/...` to land on after consent, so their `return` is
+// instead the app's own registered URL scheme (`kinematic://`), which the
+// OS hands straight back to the app — never through a server. Validated
+// against this EXACT host so the authorize endpoints (integrations.routes.ts)
+// can't be turned into an open redirect by an arbitrary `kinematic://` value.
+const MOBILE_OAUTH_RETURN_RE = /^kinematic:\/\/integrations-connected(\?[a-zA-Z0-9=&_.-]*)?$/;
+function isMobileOAuthReturn(ret: string): boolean {
+  return MOBILE_OAUTH_RETURN_RE.test(ret);
+}
+// `ret` is already a complete URL for the mobile case — unlike the web
+// `/dashboard/...` case, it must NOT be prefixed with dashUrl.
+function resolveOAuthBack(dashUrl: string, defaultBack: string, ret: string | null): string {
+  if (!ret) return defaultBack;
+  return isMobileOAuthReturn(ret) ? ret : `${dashUrl}${ret}`;
+}
+
 // Public Google OAuth callback — Google redirects without an auth
 // header so this MUST be mounted before the requireAuth gate. The
 // state JWT carries the user id, so we still verify identity.
@@ -438,8 +455,10 @@ app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
     const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.SUPABASE_JWT_SECRET || 'dev-only-secret-replace-me';
     let payload: { uid: string; oid: string; pk?: string; kind: string; ret?: string } | null = null;
     if (state) { try { payload = jwt.verify(state, secret) as typeof payload; } catch { payload = null; } }
-    const ret = payload && typeof payload.ret === 'string' && payload.ret.startsWith('/dashboard/') ? payload.ret : null;
-    const back = ret ? `${dashUrl}${ret}` : defaultBack;
+    const ret = payload && typeof payload.ret === 'string'
+      && (payload.ret.startsWith('/dashboard/') || isMobileOAuthReturn(payload.ret))
+      ? payload.ret : null;
+    const back = resolveOAuthBack(dashUrl, defaultBack, ret);
     const isGmail = payload?.kind === 'gmail_oauth';
     const svc = isGmail
       ? await import('./services/integrations/gmail.service')
@@ -487,8 +506,10 @@ app.get(`${V1}/integrations/outlook/callback`, async (req, res, next) => {
     const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.SUPABASE_JWT_SECRET || 'dev-only-secret-replace-me';
     let payload: { uid: string; oid: string; pk?: string; kind: string; ret?: string } | null = null;
     if (state) { try { payload = jwt.verify(state, secret) as typeof payload; } catch { payload = null; } }
-    const ret = payload && typeof payload.ret === 'string' && payload.ret.startsWith('/dashboard/') ? payload.ret : null;
-    const back = ret ? `${dashUrl}${ret}` : defaultBack;
+    const ret = payload && typeof payload.ret === 'string'
+      && (payload.ret.startsWith('/dashboard/') || isMobileOAuthReturn(payload.ret))
+      ? payload.ret : null;
+    const back = resolveOAuthBack(dashUrl, defaultBack, ret);
     if (err) return res.redirect(withParam(back, 'error', err));
     if (!code || !state) return res.redirect(withParam(back, 'error', 'missing_params'));
     if (!payload || payload.kind !== 'outlook_oauth' || !payload.uid || !payload.oid) {

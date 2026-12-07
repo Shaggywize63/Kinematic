@@ -74,16 +74,29 @@ function stateSecret(): string {
       || 'dev-only-secret-replace-me';
 }
 
+// Mobile parity (Phase 5): the iOS/Android apps have no `/dashboard/...` to
+// return to, so they pass the app's own URL scheme instead. Validated
+// against this EXACT host (not just the `kinematic:` scheme) so `return`
+// can't be turned into an open redirect to an arbitrary deep link.
+const MOBILE_RETURN_RE = /^kinematic:\/\/integrations-connected(\?[a-zA-Z0-9=&_.-]*)?$/;
+
+/** The optional `?return=` query param, restricted to an in-app /dashboard/
+ *  path (web) or the mobile apps' own integrations-connected deep link —
+ *  never an arbitrary URL, so this can't be used as an open redirect. */
+function safeReturnPath(req: Request): string | undefined {
+  const raw = req.query.return;
+  if (typeof raw !== 'string') return undefined;
+  if (raw.startsWith('/dashboard/') || MOBILE_RETURN_RE.test(raw)) return raw;
+  return undefined;
+}
+
 // ── Google Calendar OAuth ────────────────────────────────────────────────
 router.get('/google/authorize', wrap(async (req, res) => {
   if (!googleConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
   const u = reqUser(req);
-  // Optional dashboard path to return to after consent (e.g. the email-campaign
-  // composer). Restricted to in-app /dashboard/ paths so it can't be used as an
-  // open redirect. Defaults (in the callback) to the Activities calendar view.
-  const ret = typeof req.query.return === 'string' && req.query.return.startsWith('/dashboard/')
-    ? req.query.return
-    : undefined;
+  // Optional path/deep-link to return to after consent — see safeReturnPath.
+  // Defaults (in the callback) to the Activities calendar view on web.
+  const ret = safeReturnPath(req);
   // Sign user + org + PROJECT into the state so the callback can map the code
   // back to the right rep AND write the token into the right Supabase project.
   // The callback is an unauthenticated Google redirect with no project header,
@@ -132,9 +145,7 @@ router.post('/google/sync', wrap(async (req, res) => {
 router.get('/outlook/authorize', wrap(async (req, res) => {
   if (!outlookConfigured()) throw new AppError(500, 'Microsoft OAuth is not configured', 'NOT_CONFIGURED');
   const u = reqUser(req);
-  const ret = typeof req.query.return === 'string' && req.query.return.startsWith('/dashboard/')
-    ? req.query.return
-    : undefined;
+  const ret = safeReturnPath(req);
   const state = jwt.sign(
     { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'outlook_oauth', ...(ret ? { ret } : {}) },
     stateSecret(),
@@ -177,9 +188,7 @@ router.post('/outlook/sync', wrap(async (req, res) => {
 router.get('/gmail/authorize', wrap(async (req, res) => {
   if (!gmailConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
   const u = reqUser(req);
-  const ret = typeof req.query.return === 'string' && req.query.return.startsWith('/dashboard/')
-    ? req.query.return
-    : undefined;
+  const ret = safeReturnPath(req);
   const state = jwt.sign(
     { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'gmail_oauth', ...(ret ? { ret } : {}) },
     stateSecret(),
