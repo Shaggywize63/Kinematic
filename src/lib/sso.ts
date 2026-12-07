@@ -51,6 +51,6 @@ export function isSsoProviderEnabled(project: string, provider: SsoProvider): bo
 export function buildSsoAuthorizeUrl(project: string, provider: SsoProvider, dashboardUrl: string): string {
   const cfg = getProjectConfig(project);
   const base = cfg.url.replace(/\/$/, '');
-  const redirectTo = `${dashboardUrl.replace(/\/$/, '')}/login/sso-callback?project=${encodeURIComponent(project)}`;
+  const redirectTo = `${dashboardUrl.replace(/\/$/, '')}/login/sso-callback?project=${encodeURIComponent(project)}&provider=${encodeURIComponent(provider)}`;
   return `${base}/auth/v1/authorize?provider=${encodeURIComponent(provider)}&redirect_to=${encodeURIComponent(redirectTo)}`;
 }
