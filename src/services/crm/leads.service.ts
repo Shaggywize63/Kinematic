@@ -8,6 +8,7 @@ import { isSteelDealerClient } from '../../lib/steelDealer';
 import { AppError, sanitisePostgrestSearch } from '../../utils';
 import * as scoring from './ai/leadScoring.service';
 import * as enrichment from './ai/leadEnrichment.service';
+import * as duplicateDetection from './ai/leadDuplicate.service';
 import * as dedup from './dedup.service';
 import * as assignment from './assignment.service';
 import * as automations from './automations.service';
@@ -367,6 +368,11 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
   // — never blocks or fails the create call; a later manual "Enrich now" can
   // retry if this attempt fails.
   enrichment.enrichLeadAsync(org_id, data.id).catch(() => {});
+
+  // Module 5 (semantic duplicate detection): one-shot fuzzy-candidate +
+  // LLM check against the org's other leads. Fire-and-forget — never
+  // blocks or fails the create call.
+  duplicateDetection.checkForDuplicatesAsync(org_id, data.id).catch(() => {});
 
   // Fire any automations subscribed to lead_created. Non-blocking — a
   // misconfigured automation can't 500 the create call.
