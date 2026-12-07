@@ -143,6 +143,7 @@ async function enrichActivities<T extends Record<string, any>>(rows: T[]): Promi
 import { discoverExportColumns, withLeadTypeColumn } from '../services/crm/exportColumns.helper';
 import * as dsarSvc from '../services/crm/dsar.service';
 import * as consentSvc from '../services/crm/consent.service';
+import * as integrationRequestsSvc from '../services/crm/integrationRequests.service';
 import * as nomineeSvc from '../services/crm/nominee.service';
 import { isMinor } from '../lib/age';
 import { isLookupTargetAllowed, isSensitiveColumn, offeredLookupTables, stripSensitiveColumns } from '../lib/lookupGuard';
@@ -7791,6 +7792,36 @@ consent.get('/', wrap(async (req, res) => {
 }));
 
 router.use('/consent', consent);
+
+// ---------------------------------------------------------------------------
+// Integration marketplace — "request this" interest capture for the broader
+// catalogue of not-yet-built apps the dashboard's Marketplace page shows
+// alongside the working integrations above. requireAuth is applied globally
+// to /crm.
+// ---------------------------------------------------------------------------
+const integrationRequests = express.Router();
+
+// POST /crm/integration-requests — record interest in a not-yet-built app.
+integrationRequests.post('/', wrap(async (req, res) => {
+  const providerKey = String((req.body ?? {}).provider_key ?? '').trim();
+  const providerLabel = String((req.body ?? {}).provider_label ?? '').trim();
+  const note = (req.body ?? {}).note;
+  if (!providerKey || !providerLabel) {
+    return res.status(400).json({ success: false, error: 'provider_key and provider_label are required' });
+  }
+  const row = await integrationRequestsSvc.recordInterest(
+    { orgId: orgId(req), clientId: clientScope(req).id },
+    {
+      providerKey,
+      providerLabel,
+      note: typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : null,
+      requestedBy: userId(req) ?? null,
+    },
+  );
+  res.status(201).json({ success: true, data: row });
+}));
+
+router.use('/integration-requests', integrationRequests);
 
 // ---------------------------------------------------------------------------
 // Nominee register (DPDP §14) — a Data Principal's nominee to exercise their
