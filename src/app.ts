@@ -59,6 +59,8 @@ import integrationsRoutes        from './routes/integrations.routes';
 import messagingRoutes           from './routes/messaging.routes';
 import integrationsPublicRoutes  from './routes/integrations-public.routes';
 import distIntegrationsRoutes    from './routes/distribution/integrations.routes';
+import developerApiRoutes        from './routes/crm/developerApi.routes';
+import publicApiRoutes           from './routes/publicApi.routes';
 import tallyAgentPublicRoutes    from './routes/tally-agent-public.routes';
 import capturePublicRoutes       from './routes/distribution/capture-public.routes';
 import kioskPublicRoutes        from './routes/kiosk-public.routes';
@@ -431,13 +433,14 @@ function resolveOAuthBack(dashUrl: string, defaultBack: string, ret: string | nu
 // header so this MUST be mounted before the requireAuth gate. The
 // state JWT carries the user id, so we still verify identity.
 //
-// Also serves Gmail sync's OAuth round-trip (kind: 'gmail_oauth'): Gmail
-// rides the same Google OAuth app (GOOGLE_OAUTH_CLIENT_ID/SECRET/
-// REDIRECT_URI) as Calendar — it just requests different scopes — so it
-// reuses this exact already-registered redirect URI rather than needing
-// its own callback path + a second Google Cloud Console registration.
-// The two integrations are otherwise unrelated: separate token tables
-// (user_google_integrations vs user_gmail_integrations), separate
+// Also serves Gmail sync's AND Google Drive's OAuth round-trips (kind:
+// 'gmail_oauth' / 'drive_oauth'): both ride the same Google OAuth app
+// (GOOGLE_OAUTH_CLIENT_ID/SECRET/REDIRECT_URI) as Calendar — they just
+// request different scopes — so they reuse this exact already-registered
+// redirect URI rather than needing their own callback path + a second
+// Google Cloud Console registration. The integrations are otherwise
+// unrelated: separate token tables (user_google_integrations /
+// user_gmail_integrations / user_google_drive_integrations), separate
 // connect/disconnect, dispatched purely by the state JWT's `kind`.
 app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
   try {
@@ -458,17 +461,23 @@ app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
     const ret = payload && typeof payload.ret === 'string'
       && (payload.ret.startsWith('/dashboard/') || isMobileOAuthReturn(payload.ret))
       ? payload.ret : null;
-    const back = resolveOAuthBack(dashUrl, defaultBack, ret);
+    // Drive's own default landing (no `ret`) is the Marketplace's Productivity
+    // section, not the calendar view — there's no Drive-specific banner yet.
     const isGmail = payload?.kind === 'gmail_oauth';
-    const svc = isGmail
-      ? await import('./services/integrations/gmail.service')
-      : await import('./services/integrations/googleCalendar.service');
+    const isDrive = payload?.kind === 'drive_oauth';
+    const driveDefaultBack = `${dashUrl}/dashboard/crm/settings/integrations#productivity`;
+    const back = resolveOAuthBack(dashUrl, isDrive ? driveDefaultBack : defaultBack, ret);
+    const svc = isDrive
+      ? await import('./services/integrations/googleDrive.service')
+      : isGmail
+        ? await import('./services/integrations/gmail.service')
+        : await import('./services/integrations/googleCalendar.service');
     if (!svc.isConfigured()) {
-      return res.redirect(withParam(defaultBack, 'error', 'not_configured'));
+      return res.redirect(withParam(isDrive ? driveDefaultBack : defaultBack, 'error', 'not_configured'));
     }
     if (err) return res.redirect(withParam(back, 'error', err));
     if (!code || !state) return res.redirect(withParam(back, 'error', 'missing_params'));
-    if (!payload || (payload.kind !== 'google_oauth' && payload.kind !== 'gmail_oauth') || !payload.uid || !payload.oid) {
+    if (!payload || (payload.kind !== 'google_oauth' && payload.kind !== 'gmail_oauth' && payload.kind !== 'drive_oauth') || !payload.uid || !payload.oid) {
       return res.redirect(withParam(back, 'error', 'invalid_state'));
     }
     // This callback carries no X-Kinematic-Project header (it's a raw Google
@@ -530,6 +539,12 @@ app.get(`${V1}/integrations/outlook/callback`, async (req, res, next) => {
 // the controller). Mounted BEFORE the auth catch-all so the agent never
 // needs a JWT.
 app.use(`${V1}/integrations/tally`, tallyAgentPublicRoutes);
+
+// ── Public Developer API (Zapier / Make marketplace card) ───────────
+// Authenticates by Bearer kin_live_... key, not a session JWT — mounted
+// before the auth catch-all for the same reason the Tally bridge-agent
+// routes are. See routes/publicApi.routes.ts.
+app.use(`${V1}/public-api`, publicApiRoutes);
 
 // ── Public consumer self-registration capture (NO auth) ──────────────
 // A consumer scans an outlet's QR (or opens its wa.me link) and lands on a
@@ -856,6 +871,12 @@ app.use(`${V1}/kini`, requireAuth, kiniRoutes);
 // Public webhook ingestion lives above the auth catch-all; this is the
 // authenticated admin surface for connect/list/edit/disconnect/events.
 app.use(`${V1}/integrations`, requireAuth, integrationsRoutes);
+
+// ── Developer API (Zapier / Make marketplace card) ──────────────────
+// Admin CRUD for API keys + outbound webhook subscriptions. The keys this
+// issues are verified over on /api/v1/public-api/* below, which is mounted
+// OUTSIDE this requireAuth gate (it authenticates via its own Bearer key).
+app.use(`${V1}/crm/developer`, requireAuth, developerApiRoutes);
 
 // ── Messaging — DMs, team chat, @mentions, web-push subscriptions ─────────
 // Scope enforcement (city ∩ hierarchy subtree) lives in the service layer.

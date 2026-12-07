@@ -322,7 +322,7 @@ async function writeBack(integration_id: string, ev: WriteBackEvent, action: Eve
       await supabaseAdmin.from('skus').update(upd).eq('id', id).eq('org_id', org);
       return;
     }
-    if (['orders', 'invoices', 'returns', 'payments'].includes(ev.ref_table)) {
+    if (['orders', 'invoices', 'returns', 'payments', 'crm_deals'].includes(ev.ref_table)) {
       await supabaseAdmin.from(ev.ref_table)
         .update({ tally_status: action === 'cancel' ? 'cancelled' : 'present', tally_checked_at: nowIso })
         .eq('id', id).eq('org_id', org);
@@ -441,6 +441,7 @@ const DOC_SOURCES: Record<string, { table: string; no: string; label: string; vc
   returns:      { table: 'returns',      no: 'return_no',  label: 'Return',  vch: 'Credit Note' },
   distributors: { table: 'distributors', no: 'code',       label: 'Dealer',  vch: 'Ledger' },
   skus:         { table: 'skus',         no: 'sku_code',   label: 'Product', vch: 'Stock Item' },
+  crm_deals:    { table: 'crm_deals',    no: 'name',       label: 'CRM Deal', vch: 'Sales' },
 };
 
 /**
@@ -476,7 +477,7 @@ export const syncLog = asyncHandler<AuthRequest>(async (req, res) => {
   for (const e of events) { if (DOC_SOURCES[e.ref_table]) byTable.set(e.ref_table, [...(byTable.get(e.ref_table) ?? []), e.ref_id]); }
   for (const [table, ids] of byTable) {
     const src = DOC_SOURCES[table];
-    const voucher = ['orders', 'invoices', 'payments', 'returns'].includes(table);
+    const voucher = ['orders', 'invoices', 'payments', 'returns', 'crm_deals'].includes(table);
     const cols = ['id', src.no, voucher ? 'tally_voucher_no' : (table === 'distributors' ? 'tally_ledger_name' : 'tally_stock_item_name'), table === 'distributors' || table === 'skus' ? 'name' : null].filter(Boolean).join(', ');
     let { data, error: e1 } = await supabaseAdmin.from(src.table).select(cols).in('id', ids);
     if (e1) ({ data } = await supabaseAdmin.from(src.table).select(['id', src.no, table === 'distributors' || table === 'skus' ? 'name' : null].filter(Boolean).join(', ')).in('id', ids));

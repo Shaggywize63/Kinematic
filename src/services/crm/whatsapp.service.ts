@@ -9,6 +9,74 @@ import { resolveWhatsappProvider, fromPhoneFor } from './whatsappConnection.serv
 import { applyRecipientStatus, handleInbound } from './broadcast.service';
 import { findOrCreateLead } from './integrations/dedup.orchestrator';
 
+/** owner_id + client_id for whichever entity a message is being attached to —
+ *  one lookup, reused for both the activity's tenancy stamp and its owner. */
+async function resolveEntityScope(org_id: string, ids: {
+  lead_id?: string | null; contact_id?: string | null; deal_id?: string | null;
+}): Promise<{ client_id: string | null; owner_id: string | null }> {
+  try {
+    if (ids.lead_id) {
+      const { data } = await supabaseAdmin.from('crm_leads').select('client_id, owner_id')
+        .eq('org_id', org_id).eq('id', ids.lead_id).maybeSingle();
+      const r = data as { client_id?: string | null; owner_id?: string | null } | null;
+      return { client_id: r?.client_id ?? null, owner_id: r?.owner_id ?? null };
+    }
+    if (ids.contact_id) {
+      const { data } = await supabaseAdmin.from('crm_contacts').select('client_id, owner_id')
+        .eq('org_id', org_id).eq('id', ids.contact_id).maybeSingle();
+      const r = data as { client_id?: string | null; owner_id?: string | null } | null;
+      return { client_id: r?.client_id ?? null, owner_id: r?.owner_id ?? null };
+    }
+    if (ids.deal_id) {
+      const { data } = await supabaseAdmin.from('crm_deals').select('client_id, owner_id')
+        .eq('org_id', org_id).eq('id', ids.deal_id).maybeSingle();
+      const r = data as { client_id?: string | null; owner_id?: string | null } | null;
+      return { client_id: r?.client_id ?? null, owner_id: r?.owner_id ?? null };
+    }
+  } catch { /* best-effort — the activity log is a mirror, never load-bearing */ }
+  return { client_id: null, owner_id: null };
+}
+
+/** Mirror a WhatsApp message onto the lead/contact/deal's activity timeline
+ *  (type 'whatsapp') so a conversation shows up alongside calls/emails/notes,
+ *  not only in the dedicated WhatsApp inbox. crm_whatsapp_logs stays the
+ *  source of truth for delivery/read status and the inbox view; this is a
+ *  denormalised, best-effort mirror — never block the send/webhook on it. */
+async function logWhatsappActivity(opts: {
+  org_id: string;
+  direction: 'inbound' | 'outbound';
+  subject: string;
+  body?: string | null;
+  lead_id?: string | null;
+  contact_id?: string | null;
+  deal_id?: string | null;
+  created_by?: string | null;
+}): Promise<void> {
+  if (!opts.lead_id && !opts.contact_id && !opts.deal_id) return; // nothing to attach the timeline entry to
+  try {
+    const { client_id, owner_id } = await resolveEntityScope(opts.org_id, opts);
+    const now = new Date().toISOString();
+    await supabaseAdmin.from('crm_activities').insert({
+      org_id: opts.org_id,
+      client_id,
+      type: 'whatsapp',
+      direction: opts.direction,
+      status: 'completed',
+      completed_at: now,
+      subject: opts.subject,
+      body: opts.body ?? null,
+      lead_id: opts.lead_id ?? null,
+      contact_id: opts.contact_id ?? null,
+      deal_id: opts.deal_id ?? null,
+      owner_id,
+      assigned_to: owner_id,
+      created_by: opts.created_by ?? null,
+    });
+  } catch (e: any) {
+    logger.warn(`[whatsapp] activity mirror failed: ${e?.message || e}`);
+  }
+}
+
 /** Get (or lazily create) the org's "WhatsApp" lead source so inbound-created
  *  leads are attributed to the channel. */
 async function getOrCreateWhatsappSource(org_id: string): Promise<string | null> {
@@ -118,6 +186,16 @@ export async function sendWhatsapp(input: SendWhatsappInput) {
       provider_message_id: result.message_id ?? null,
       sent_at: new Date().toISOString(),
     }).eq('id', log.id);
+    void logWhatsappActivity({
+      org_id: input.org_id,
+      direction: 'outbound',
+      subject: templateName ? `WhatsApp — ${templateName}` : 'WhatsApp message',
+      body: renderedBody ?? null,
+      lead_id: input.lead_id,
+      contact_id: input.contact_id,
+      deal_id: input.deal_id,
+      created_by: input.user_id ?? null,
+    });
     return { id: log.id as string, provider_message_id: result.message_id ?? null, status: 'sent' as const, error: null, retryable: false, rate_limited: false, retry_after_sec: undefined as number | undefined };
   } catch (err) {
     const e = err as { message?: string; httpStatus?: number; providerCode?: number; retryAfterSec?: number };
@@ -210,6 +288,15 @@ export async function recordInbound(payload: {
     contact_id: (contact as any)?.id ?? null,
     lead_id: leadId,
     replied_at: payload.in_reply_to ? new Date().toISOString() : null,
+  });
+
+  void logWhatsappActivity({
+    org_id: payload.org_id,
+    direction: 'inbound',
+    subject: 'WhatsApp reply',
+    body: payload.body_text ?? null,
+    lead_id: leadId,
+    contact_id: (contact as any)?.id ?? null,
   });
 
   // Mark the original outbound as replied (best-effort).

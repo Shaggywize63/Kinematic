@@ -43,6 +43,13 @@ import {
   buildAuthUrl as buildMetaAuthUrl,
   isConfigured as metaConfigured,
 } from '../services/integrations/metaOAuth.service';
+import {
+  buildAuthUrl as buildDriveAuthUrl,
+  disconnect as disconnectDrive,
+  getStatus as getDriveStatus,
+  getPickerToken as getDrivePickerToken,
+  isConfigured as driveConfigured,
+} from '../services/integrations/googleDrive.service';
 import { runIndiamartPull } from '../services/crm/integrations/indiamartPull.service';
 import { AppError } from '../utils';
 import { demoIntegrationsMiddleware } from '../utils/demoCrm';
@@ -220,6 +227,48 @@ router.post('/gmail/sync', wrap(async (req, res) => {
   if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0 });
   const counts = await pullGmailThreads(u.org_id, u.id);
   res.json({ connected: true, configured: true, ...counts });
+}));
+
+// ── Google Drive attach/browse ───────────────────────────────────────────
+// Another separate per-user connection on the same Google OAuth app (kind:
+// 'drive_oauth' routes it in app.ts) — see googleDrive.service.ts for the
+// drive.file-only scope and why browsing itself also needs
+// GOOGLE_PICKER_API_KEY on top of the OAuth app being configured.
+router.get('/google-drive/authorize', wrap(async (req, res) => {
+  if (!driveConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
+  const u = reqUser(req);
+  const ret = safeReturnPath(req);
+  const state = jwt.sign(
+    { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'drive_oauth', ...(ret ? { ret } : {}) },
+    stateSecret(),
+    { expiresIn: '10m' },
+  );
+  res.json({ url: buildDriveAuthUrl(state) });
+}));
+
+router.get('/google-drive/status', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!driveConfigured()) return res.json({ connected: false, configured: false, pickerReady: false });
+  const s = await getDriveStatus(u.id);
+  res.json({ ...s, configured: true });
+}));
+
+router.delete('/google-drive', wrap(async (req, res) => {
+  const u = reqUser(req);
+  await disconnectDrive(u.id);
+  res.status(204).end();
+}));
+
+// A fresh access token for the Google Picker JS API to run client-side.
+// Never exposes the refresh_token — only a short-lived access_token scoped
+// to drive.file, refreshed on demand, plus the referrer-restricted Picker
+// API key (safe to ship to the browser).
+router.get('/google-drive/picker-token', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!driveConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
+  const token = await getDrivePickerToken(u.id);
+  if (!token) throw new AppError(409, 'Connect Google Drive first.', 'NOT_CONNECTED');
+  res.json(token);
 }));
 
 // ── Meta (Facebook) OAuth — "Connect with Facebook" for Lead Ads ────────

@@ -1,7 +1,7 @@
 /**
  * EmailProvider interface — vendor-agnostic. Concrete providers
- * (SendGrid, Resend, SES, Mailgun) implement this and are selected via
- * EMAIL_PROVIDER env. Stub provider ships by default.
+ * (Resend, SES; SendGrid/Mailgun would plug in the same way) implement this
+ * and are selected via EMAIL_PROVIDER env. Stub provider ships by default.
  */
 export interface EmailSendInput {
   from: string;

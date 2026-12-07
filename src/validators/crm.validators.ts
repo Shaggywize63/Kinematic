@@ -462,6 +462,12 @@ export const accountSchema = z.object({
   state: z.string().max(120).optional().nullable(),
   postal_code: z.string().max(20).optional().nullable(),
   country: z.string().max(80).optional().nullable(),
+  // Buyer GSTIN for Tally sync (CRM won deals -> Sales Voucher): its state-code prefix
+  // decides CGST+SGST vs IGST. Blank clears it instead of failing the format check.
+  gstin: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+    z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/, 'GSTIN must be 15 characters').optional().nullable(),
+  ),
   // Account geofence — latitude/longitude captured from the New Account form's
   // Google place pick. Real crm_accounts columns (added by migration_account_geo.sql);
   // without them here zod strips the pair and the geofence is silently lost on save.
@@ -1297,6 +1303,20 @@ export const lineItemSchema = z.object({
   tax_pct: z.number().min(0).max(100).optional(),
   position: z.number().int().nonnegative().optional(),
   custom_fields: z.record(z.unknown()).optional(),
+});
+
+// A file the rep picked via the Google Picker — the Picker itself already
+// scoped access to just this file (drive.file), so there's nothing secret
+// here beyond the ids Google's own UI already showed the user.
+export const driveAttachmentSchema = z.object({
+  entity_type: z.enum(['lead', 'contact', 'deal', 'account']),
+  entity_id: uuid,
+  drive_file_id: z.string().min(1).max(200),
+  name: z.string().min(1).max(500),
+  mime_type: z.string().max(200).optional().nullable(),
+  icon_url: z.string().url().max(2048).optional().nullable(),
+  web_view_link: z.string().url().max(2048),
+  thumbnail_link: z.string().url().max(2048).optional().nullable(),
 });
 
 export const whatsappTemplateSchema = z.object({

@@ -8,6 +8,7 @@ import { AppError } from '../../utils';
 import { logger } from '../../lib/logger';
 import { stubProvider } from './providers/stub.provider';
 import { resendProvider } from './providers/resend.provider';
+import { sesProvider } from './providers/ses.provider';
 import type { EmailProvider, EmailAttachment } from './providers/emailProvider.interface';
 
 // Provider is picked once at module load via EMAIL_PROVIDER env. Falling
@@ -16,6 +17,7 @@ import type { EmailProvider, EmailAttachment } from './providers/emailProvider.i
 const provider: EmailProvider = (() => {
   switch ((process.env.EMAIL_PROVIDER || '').toLowerCase()) {
     case 'resend': return resendProvider;
+    case 'ses':    return sesProvider;
     default:       return stubProvider;
   }
 })();
