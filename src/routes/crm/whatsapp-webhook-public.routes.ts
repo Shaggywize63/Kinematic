@@ -20,6 +20,7 @@ import { knownProjectKeys, adminClientFor, runWithProject, fallbackProjectKey } 
 import { logger } from '../../lib/logger';
 import * as whatsappSvc from '../../services/crm/whatsapp.service';
 import { handleInboundReply as handlePrequalReply } from '../../services/crm/ai/leadPrequal.service';
+import { handleInboundMessageSentiment } from '../../services/crm/ai/sentimentEscalation.service';
 import { handleRepLeadMessage, leadMessageKind } from '../../services/crm/whatsappVoiceLead.service';
 import { handleApprovalTap, isApprovalPayload } from '../../services/whatsappApprovals.service';
 
@@ -154,6 +155,13 @@ router.post('/', async (req, res) => {
             // hook above: an LLM round-trip + outbound send must not hold up Meta's 200.
             if (bodyText) {
               void handlePrequalReply(orgId, m.from, bodyText).catch((e) => logger.warn(`[whatsapp-webhook] lead prequal failed: ${e?.message || e}`));
+            }
+            // Module 6 (sentiment-triggered escalation): a one-shot sentiment
+            // read on every inbound reply, regardless of whether it's part of
+            // a bot conversation — a no-op when the phone matches no lead.
+            // Same detached, best-effort shape as the hooks above.
+            if (bodyText) {
+              void handleInboundMessageSentiment(orgId, m.from, bodyText).catch((e) => logger.warn(`[whatsapp-webhook] sentiment check failed: ${e?.message || e}`));
             }
             // An approver tapped Approve / Reject on a one-tap approval message.
             if (isApprovalPayload(buttonPayload)) {

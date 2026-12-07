@@ -14,6 +14,7 @@
 import { supabaseAdmin } from '../../lib/supabase';
 import { AppError } from '../../utils';
 import { extractSignalsFromUpdate } from './ai/competitorIntel.service';
+import { checkUpdateSentiment } from './ai/sentimentEscalation.service';
 import { recomputeLeadIntelligence } from './leads.service';
 
 export interface LeadUpdate {
@@ -132,6 +133,12 @@ export async function createUpdate(
     state: (lead as any)?.state ?? null,
     postal_code: (lead as any)?.postal_code ?? null,
   });
+
+  // Module 6 (sentiment-triggered escalation): a one-shot sentiment read on
+  // this note, mirroring the inbound-WhatsApp hook in
+  // whatsapp-webhook-public.routes.ts. Fire-and-forget — never blocks or
+  // fails the update.
+  void checkUpdateSentiment({ org_id, lead_id, body: text }).catch(() => {});
 
   return { ...(data as LeadUpdate), author_name };
 }
