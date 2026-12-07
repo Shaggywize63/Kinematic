@@ -129,24 +129,53 @@ export interface SiteInput {
 }
 
 /**
+ * When an existing plant/site is resolved during a lead/visit save and the name
+ * sent differs from the stored one ONLY by letter-case (e.g. "packing plant" →
+ * "Packing Plant"), adopt the new casing — latest edit wins. Plant names are
+ * matched case-insensitively (`ilike`), so a rep who fixed the capitalisation on
+ * the lead would otherwise re-link to the very same row and see no change. Re-
+ * casing here makes the correction stick, and it flows straight into the lead's
+ * computed display name because applyLeadStructure re-reads the site row right
+ * after resolving it. Only an exact case-insensitive match is re-cased — a
+ * genuinely different name is never renamed. Best-effort: the site is already
+ * resolved, so a write hiccup must not fail the save.
+ */
+async function recaseSiteName(ctx: BridgeCtx, id: string, stored: string | null, incoming: string): Promise<void> {
+  if (!incoming || !stored || stored === incoming) return;
+  if (stored.toLowerCase() !== incoming.toLowerCase()) return;
+  try {
+    await supabaseAdmin.from('crm_sites')
+      .update({ name: incoming, updated_at: new Date().toISOString() })
+      .eq('org_id', ctx.org_id).eq('id', id);
+  } catch { /* best-effort — the site is already resolved */ }
+}
+
+/**
  * Resolve a plant/site under an account: by explicit id, then by
  * case-insensitive exact name within the account (and, when given, the same
  * parent location — so "Pellet Plant" under Jajpur ≠ one under Korba); create it
- * if nothing matches.
+ * if nothing matches. A matched site adopts the incoming letter-case when it
+ * differs only by case (see recaseSiteName).
  */
 export async function findOrCreateSite(ctx: BridgeCtx, input: SiteInput): Promise<{ id: string; created: boolean }> {
   if (!input.account_id) throw new AppError(400, 'account_id is required for a site', 'SITE_ACCOUNT_REQUIRED');
-  if (input.id) {
-    const { data } = await scoped(supabaseAdmin.from('crm_sites').select('id'), ctx).eq('id', input.id).maybeSingle();
-    if (data?.id) return { id: data.id, created: false };
-  }
   const name = norm(input.name);
+  if (input.id) {
+    const { data } = await scoped(supabaseAdmin.from('crm_sites').select('id, name'), ctx).eq('id', input.id).maybeSingle();
+    if (data?.id) {
+      await recaseSiteName(ctx, data.id as string, (data as { name?: string | null }).name ?? null, name);
+      return { id: data.id, created: false };
+    }
+  }
   if (name) {
-    let q = scoped(supabaseAdmin.from('crm_sites').select('id'), ctx)
+    let q = scoped(supabaseAdmin.from('crm_sites').select('id, name'), ctx)
       .eq('account_id', input.account_id).ilike('name', name);
     q = input.parent_site_id ? q.eq('parent_site_id', input.parent_site_id) : q.is('parent_site_id', null);
     const { data } = await q.limit(1);
-    if (data?.[0]?.id) return { id: data[0].id, created: false };
+    if (data?.[0]?.id) {
+      await recaseSiteName(ctx, data[0].id as string, (data[0] as { name?: string | null }).name ?? null, name);
+      return { id: data[0].id, created: false };
+    }
   }
   if (!name) throw new AppError(400, 'Site name is required to create a site', 'SITE_NAME_REQUIRED');
   const insert = stamp(ctx, {
