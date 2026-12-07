@@ -26,6 +26,13 @@ import {
   pullEvents as pullGoogleEvents,
 } from '../services/integrations/googleCalendar.service';
 import {
+  buildAuthUrl as buildOutlookAuthUrl,
+  disconnect as disconnectOutlook,
+  getStatus as getOutlookStatus,
+  isConfigured as outlookConfigured,
+  pullEvents as pullOutlookEvents,
+} from '../services/integrations/outlookCalendar.service';
+import {
   buildAuthUrl as buildMetaAuthUrl,
   isConfigured as metaConfigured,
 } from '../services/integrations/metaOAuth.service';
@@ -106,6 +113,51 @@ router.post('/google/sync', wrap(async (req, res) => {
   const status = await getGoogleStatus(u.id);
   if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0, cancelled: 0 });
   const counts = await pullGoogleEvents(u.org_id, u.id);
+  res.json({ connected: true, configured: true, ...counts });
+}));
+
+// ── Outlook Calendar OAuth ───────────────────────────────────────────────
+// Mirrors the Google Calendar block above exactly — same per-user, ungated
+// (no requireModule) opt-in, same state-JWT pattern pinning the project so
+// the unauthenticated Microsoft redirect callback can map back to the right
+// tenant. See services/integrations/outlookCalendar.service.ts for what
+// differs from Google under the hood.
+router.get('/outlook/authorize', wrap(async (req, res) => {
+  if (!outlookConfigured()) throw new AppError(500, 'Microsoft OAuth is not configured', 'NOT_CONFIGURED');
+  const u = reqUser(req);
+  const ret = typeof req.query.return === 'string' && req.query.return.startsWith('/dashboard/')
+    ? req.query.return
+    : undefined;
+  const state = jwt.sign(
+    { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'outlook_oauth', ...(ret ? { ret } : {}) },
+    stateSecret(),
+    { expiresIn: '10m' },
+  );
+  res.json({ url: buildOutlookAuthUrl(state) });
+}));
+
+router.get('/outlook/status', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!outlookConfigured()) return res.json({ connected: false, configured: false });
+  const s = await getOutlookStatus(u.id);
+  res.json({ ...s, configured: true });
+}));
+
+router.delete('/outlook', wrap(async (req, res) => {
+  const u = reqUser(req);
+  await disconnectOutlook(u.id);
+  res.status(204).end();
+}));
+
+// Pull the rep's recent + upcoming Outlook events into crm_activities (the
+// inbound half of the two-way sync). Idempotent, same trigger pattern as
+// /google/sync.
+router.post('/outlook/sync', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!outlookConfigured()) return res.json({ connected: false, configured: false, imported: 0, updated: 0, cancelled: 0 });
+  const status = await getOutlookStatus(u.id);
+  if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0, cancelled: 0 });
+  const counts = await pullOutlookEvents(u.org_id, u.id);
   res.json({ connected: true, configured: true, ...counts });
 }));
 

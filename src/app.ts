@@ -453,6 +453,43 @@ app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Public Microsoft OAuth callback — mirrors the Google callback above
+// exactly (same unauthenticated-redirect constraint, same state-JWT
+// project pinning). See outlookCalendar.service.ts for what differs under
+// the hood between the two providers.
+app.get(`${V1}/integrations/outlook/callback`, async (req, res, next) => {
+  try {
+    const { default: jwt } = await import('jsonwebtoken');
+    const { completeOAuth, isConfigured } = await import('./services/integrations/outlookCalendar.service');
+    const { runWithProject, isKnownProject, resolveProjectForUserIdAsync } = await import('./lib/projects');
+    const dashUrl = process.env.DASHBOARD_URL || 'http://localhost:3000';
+    const defaultBack = `${dashUrl}/dashboard/crm/activities?layout=calendar`;
+    const withParam = (base: string, k: string, v: string) =>
+      `${base}${base.includes('?') ? '&' : '?'}${k}=${encodeURIComponent(v)}`;
+    if (!isConfigured()) {
+      return res.redirect(withParam(defaultBack, 'error', 'not_configured'));
+    }
+    const code  = String(req.query.code || '');
+    const state = String(req.query.state || '');
+    const err   = String(req.query.error || '');
+    const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.SUPABASE_JWT_SECRET || 'dev-only-secret-replace-me';
+    let payload: { uid: string; oid: string; pk?: string; kind: string; ret?: string } | null = null;
+    if (state) { try { payload = jwt.verify(state, secret) as typeof payload; } catch { payload = null; } }
+    const ret = payload && typeof payload.ret === 'string' && payload.ret.startsWith('/dashboard/') ? payload.ret : null;
+    const back = ret ? `${dashUrl}${ret}` : defaultBack;
+    if (err) return res.redirect(withParam(back, 'error', err));
+    if (!code || !state) return res.redirect(withParam(back, 'error', 'missing_params'));
+    if (!payload || payload.kind !== 'outlook_oauth' || !payload.uid || !payload.oid) {
+      return res.redirect(withParam(back, 'error', 'invalid_state'));
+    }
+    const projectKey = payload.pk && isKnownProject(payload.pk)
+      ? payload.pk
+      : await resolveProjectForUserIdAsync(payload.uid);
+    const { email } = await runWithProject(projectKey, () => completeOAuth(payload!.uid, payload!.oid, code));
+    return res.redirect(withParam(back, 'connected', email));
+  } catch (e) { next(e); }
+});
+
 // ── Public Tally bridge-agent endpoints (NO auth) ────────────────────
 // The Windows bridge agent running on the distributor's PC polls these
 // to fetch pending Tally jobs and report back results. Per-integration
