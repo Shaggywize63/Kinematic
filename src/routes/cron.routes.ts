@@ -26,6 +26,7 @@ import { runRetentionPurge } from '../services/crm/retention.service';
 import { recomputeGhostRiskBatch } from '../services/crm/ai/coldLeadRisk.service';
 import { runPipelineAnomalySweep } from '../services/crm/ai/pipelineAnomaly.service';
 import { runDueSteps } from '../services/crm/ai/outreachSequence.service';
+import { runVoiceOfCustomerSweep } from '../services/crm/ai/voiceOfCustomer.service';
 import { sweepAbandonedPrequalSessions } from '../services/crm/ai/leadPrequal.service';
 import {
   pullEvents as pullGoogleEvents,
@@ -797,6 +798,28 @@ router.post('/outreach-sequence-sweep', requireEdgeSecret, async (req, res) => {
     res.json({ success: true, data: out });
   } catch (err: any) {
     logger.error(`[cron] outreach-sequence-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/voice-of-customer-sweep
+ *
+ * Module 9 (voice-of-customer trend mining): re-mines recent lead/activity
+ * text project-wide, one LLM call per (org, client) pair with enough
+ * recent text (see voiceOfCustomer.service.ts), and inserts a fresh
+ * crm_voc_themes snapshot for any pair that produced themes. Read-only
+ * insights, no acknowledge/resolve. Schedule every few hours -- this is a
+ * 14-day-rolling-window insight, not time-sensitive like the outreach
+ * sweep. Body: { all_projects?, project?, windowDays? }.
+ */
+router.post('/voice-of-customer-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string; windowDays?: number };
+    const out = await runForRequestedProjects(body, () => runVoiceOfCustomerSweep({ windowDays: body.windowDays }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] voice-of-customer-sweep crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });

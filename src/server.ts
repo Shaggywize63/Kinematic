@@ -22,6 +22,7 @@ import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.ser
 import { recomputeGhostRiskBatch } from './services/crm/ai/coldLeadRisk.service';
 import { runPipelineAnomalySweep } from './services/crm/ai/pipelineAnomaly.service';
 import { runDueSteps } from './services/crm/ai/outreachSequence.service';
+import { runVoiceOfCustomerSweep } from './services/crm/ai/voiceOfCustomer.service';
 import { sweepAbandonedPrequalSessions } from './services/crm/ai/leadPrequal.service';
 import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
@@ -331,6 +332,24 @@ if (String(process.env.CRM_OUTREACH_SWEEP_ENABLED ?? 'true').toLowerCase() !== '
       .catch((e) => logger.warn(`[outreach-sequence-sweep] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[outreach-sequence-sweep] scheduler enabled (every ${everyMs / 1000}s, limit ${limit}, all projects)`);
+}
+
+// Voice-of-customer trend mining (Module 9). One LLM call per (org, client)
+// pair with enough recent lead/activity text (see
+// voiceOfCustomer.service.ts) re-mines a rolling window and inserts a fresh
+// crm_voc_themes snapshot. Also reachable via
+// /api/v1/cron/voice-of-customer-sweep. Toggle with
+// CRM_VOC_SWEEP_ENABLED=false; tune with CRM_VOC_SWEEP_INTERVAL_SEC
+// (default 21600s / 6h -- a 14-day rolling window doesn't need a tighter
+// cadence than this, and it's the only Module-9+ sweep that spends an LLM
+// call per org rather than running pure stats).
+if (String(process.env.CRM_VOC_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(300, Number(process.env.CRM_VOC_SWEEP_INTERVAL_SEC ?? 21_600)) * 1000;
+  setInterval(() => {
+    forEachProject('voice-of-customer-sweep', () => runVoiceOfCustomerSweep())
+      .catch((e) => logger.warn(`[voice-of-customer-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[voice-of-customer-sweep] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
 }
 
 // Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual
