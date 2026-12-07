@@ -37,6 +37,7 @@ export const NOTIFICATION_CATALOG: CatalogEntry[] = [
     aliases: ['crm_lead_stagnant_escalation', 'crm_lead_escalation'],
   },
   { kind: 'lead_sentiment_escalation', label: 'Lead sounds upset', group: 'CRM', description: "A lead's WhatsApp reply or a rep's note read as strongly negative — sent to the lead owner's manager." },
+  { kind: 'pipeline_anomaly_detected', label: 'Pipeline anomaly detected', group: 'CRM', description: 'A high-severity drop in lead volume or win rate, or a pipeline-stage bottleneck, vs. this org\'s own recent baseline — sent to admins/managers.' },
   { kind: 'deal_assigned', label: 'Deal assigned to me', group: 'CRM', description: 'A deal is created for, or reassigned to, a rep.' },
   { kind: 'deal_won', label: 'Deal won', group: 'CRM', description: 'A deal moved to a Won stage.' },
   { kind: 'deal_lost', label: 'Deal lost', group: 'CRM', description: 'A deal moved to a Lost stage.' },

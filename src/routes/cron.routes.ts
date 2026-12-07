@@ -24,6 +24,7 @@ import { runScheduledTasks, runProactiveNudges } from '../services/crm/ai/kiniSc
 import { reconcileCallRecordings } from '../services/crm/ai/callRecordingPull.service';
 import { runRetentionPurge } from '../services/crm/retention.service';
 import { recomputeGhostRiskBatch } from '../services/crm/ai/coldLeadRisk.service';
+import { runPipelineAnomalySweep } from '../services/crm/ai/pipelineAnomaly.service';
 import { sweepAbandonedPrequalSessions } from '../services/crm/ai/leadPrequal.service';
 import {
   pullEvents as pullGoogleEvents,
@@ -751,6 +752,29 @@ router.post('/cold-lead-risk-sweep', requireEdgeSecret, async (req, res) => {
     res.json({ success: true, data: out });
   } catch (err: any) {
     logger.error(`[cron] cold-lead-risk-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/pipeline-anomaly-sweep
+ *
+ * Module 7 (pipeline anomaly detection): re-runs the three pure-stats checks
+ * (lead_volume_drop, win_rate_drop, stage_bottleneck — see
+ * pipelineAnomaly.service.ts) project-wide and persists/refreshes
+ * crm_pipeline_anomalies rows. No LLM cost. Idempotent — a tick that finds
+ * the same condition still true just refreshes the existing unacknowledged
+ * row's timestamp rather than duplicating it. Schedule every 15-30 minutes;
+ * also runs as an in-process tick (see server.ts). Body: { all_projects?,
+ * project? } — no `limit`, every check is already bounded internally.
+ */
+router.post('/pipeline-anomaly-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string };
+    const out = await runForRequestedProjects(body, () => runPipelineAnomalySweep());
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] pipeline-anomaly-sweep crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });

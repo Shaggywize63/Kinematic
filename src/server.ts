@@ -20,6 +20,7 @@ import { dispatchInvoiceRenewalReminders } from './services/finance/recurringRem
 import { runScheduledTasks, runProactiveNudges } from './services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.service';
 import { recomputeGhostRiskBatch } from './services/crm/ai/coldLeadRisk.service';
+import { runPipelineAnomalySweep } from './services/crm/ai/pipelineAnomaly.service';
 import { sweepAbandonedPrequalSessions } from './services/crm/ai/leadPrequal.service';
 import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
@@ -292,6 +293,24 @@ if (String(process.env.CRM_GHOST_RISK_SWEEP_ENABLED ?? 'true').toLowerCase() !==
       .catch((e) => logger.warn(`[ghost-risk-sweep] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[ghost-risk-sweep] scheduler enabled (every ${everyMs / 1000}s, ${limit}/tick, all projects)`);
+}
+
+// Pipeline anomaly detection (Module 7). Three pure-stats checks
+// (lead_volume_drop, win_rate_drop, stage_bottleneck — see
+// pipelineAnomaly.service.ts), each already bounded internally, run
+// project-wide every tick. Also reachable via the
+// /api/v1/cron/pipeline-anomaly-sweep endpoint. Toggle with
+// CRM_PIPELINE_ANOMALY_SWEEP_ENABLED=false; tune with
+// CRM_PIPELINE_ANOMALY_SWEEP_INTERVAL_SEC (default 1200s — this is an
+// aggregate check, not per-record, so it doesn't need cold-lead-risk's
+// tighter cadence).
+if (String(process.env.CRM_PIPELINE_ANOMALY_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(300, Number(process.env.CRM_PIPELINE_ANOMALY_SWEEP_INTERVAL_SEC ?? 1200)) * 1000;
+  setInterval(() => {
+    forEachProject('pipeline-anomaly-sweep', () => runPipelineAnomalySweep())
+      .catch((e) => logger.warn(`[pipeline-anomaly-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[pipeline-anomaly-sweep] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
 }
 
 // Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual
