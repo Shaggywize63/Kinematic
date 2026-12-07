@@ -1,6 +1,9 @@
 /**
  * Lead assignment rule engine. Walks active rules in priority order;
- * first matching rule wins. Supports round-robin via crm_settings cursor.
+ * first matching rule wins. Supports round-robin via crm_settings cursor,
+ * and an AI-ranked mode (`assign_mode = 'ai'`) that picks the pool member
+ * with the best historical fit for this lead instead of rotating blindly
+ * (see leadRouting.service.ts).
  *
  * Fallback chain when no rule matches:
  *   1. The creator (creator_id passed in by createLead) — matches the
@@ -11,6 +14,7 @@
  */
 import { supabaseAdmin } from '../../lib/supabase';
 import type { Lead } from '../../types/crm.types';
+import { pickBest } from './ai/leadRouting.service';
 
 export async function assignOwner(
   org_id: string,
@@ -24,8 +28,20 @@ export async function assignOwner(
       if (matches(lead, rule.criteria)) {
         if (rule.assign_to_user_id) return rule.assign_to_user_id;
         if (rule.round_robin_pool && Array.isArray(rule.round_robin_pool) && rule.round_robin_pool.length > 0) {
-          const next = await rotateRoundRobin(org_id, rule.id, rule.round_robin_pool as string[]);
-          return next;
+          const pool = rule.round_robin_pool as string[];
+          if (rule.assign_mode === 'ai') {
+            const best = await pickBest(org_id, pool, {
+              source_id: lead.source_id ?? null,
+              city: lead.city ?? null,
+              state: lead.state ?? null,
+              industry: lead.industry ?? null,
+              is_b2c: lead.is_b2c ?? null,
+            });
+            // An AI rule with an empty/unscoreable pool falls through to
+            // round-robin rather than silently leaving the lead unassigned.
+            if (best) return best.user_id;
+          }
+          return await rotateRoundRobin(org_id, rule.id, pool);
         }
       }
     }
