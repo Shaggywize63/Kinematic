@@ -160,7 +160,7 @@ export function renderPaymentReminderEmail(d: ReminderData): { subject: string; 
 }
 
 // ── Send wrappers ────────────────────────────────────────────────────────────
-const isLive = () => (process.env.EMAIL_PROVIDER || '').toLowerCase() === 'resend';
+const isLive = () => ['resend', 'ses'].includes((process.env.EMAIL_PROVIDER || '').toLowerCase());
 
 /**
  * Every welcome email is copied to the Kinematic team mailbox, so there is one
