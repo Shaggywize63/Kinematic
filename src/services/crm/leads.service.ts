@@ -796,6 +796,7 @@ export async function listLeadsWithCount(
     score: 'score',
     company: 'company',
     status: 'status',
+    ghost_risk: 'ghost_risk_score',
   };
   if (sortKey && SORT_COLUMNS[sortKey]) {
     if (sinkTerminal) q = q.order('status_rank', { ascending: true, nullsFirst: false });
