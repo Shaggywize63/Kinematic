@@ -31,6 +31,10 @@ import {
   pullEvents as pullOutlookEvents,
   isConfigured as outlookConfigured,
 } from '../services/integrations/outlookCalendar.service';
+import {
+  pullThreads as pullGmailThreads,
+  isConfigured as gmailConfigured,
+} from '../services/integrations/gmail.service';
 import { PlanogramService } from '../services/planogram.service';
 import { runAutoReplenishment, runAutoReplenishmentAllProjects } from '../services/distribution/replenishment.service';
 import { runIndiamartPull } from '../services/crm/integrations/indiamartPull.service';
@@ -376,6 +380,44 @@ router.post('/sync-outlook-calendars', requireEdgeSecret, async (req, res) => {
     res.json({ success: true, data: { users, imported, updated, cancelled } });
   } catch (err: any) {
     logger.error(`[cron] sync-outlook-calendars crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/sync-gmail-threads
+ *
+ * Polling fallback for Gmail sync (Gmail → CRM only — there is no push
+ * counterpart to schedule here, unlike the two calendar jobs above): for
+ * every connected rep, re-scan their recent Gmail threads and log the
+ * CRM-relevant ones into crm_activities (idempotent, upsert-by-
+ * gmail_thread_id). Schedule alongside the Google/Outlook calendar jobs.
+ */
+router.post('/sync-gmail-threads', requireEdgeSecret, async (req, res) => {
+  try {
+    if (!gmailConfigured()) {
+      return res.json({ success: true, data: { skipped: 'not_configured' } });
+    }
+    const limit = Math.min(500, Math.max(1, Number((req.body ?? {}).limit) || 200));
+    const { data: rows, error } = await supabaseAdmin
+      .from('user_gmail_integrations')
+      .select('user_id, org_id')
+      .limit(limit);
+    if (error) throw new Error(error.message);
+
+    let users = 0, imported = 0, updated = 0;
+    for (const row of (rows ?? []) as Array<{ user_id: string; org_id: string }>) {
+      try {
+        const r = await pullGmailThreads(row.org_id, row.user_id);
+        users += 1;
+        imported += r.imported; updated += r.updated;
+      } catch (e: any) {
+        logger.warn(`[cron] gmail pull failed for ${row.user_id}: ${e?.message || e}`);
+      }
+    }
+    res.json({ success: true, data: { users, imported, updated } });
+  } catch (err: any) {
+    logger.error(`[cron] sync-gmail-threads crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });

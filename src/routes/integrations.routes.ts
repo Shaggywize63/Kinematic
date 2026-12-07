@@ -33,6 +33,13 @@ import {
   pullEvents as pullOutlookEvents,
 } from '../services/integrations/outlookCalendar.service';
 import {
+  buildAuthUrl as buildGmailAuthUrl,
+  disconnect as disconnectGmail,
+  getStatus as getGmailStatus,
+  isConfigured as gmailConfigured,
+  pullThreads as pullGmailThreads,
+} from '../services/integrations/gmail.service';
+import {
   buildAuthUrl as buildMetaAuthUrl,
   isConfigured as metaConfigured,
 } from '../services/integrations/metaOAuth.service';
@@ -158,6 +165,51 @@ router.post('/outlook/sync', wrap(async (req, res) => {
   const status = await getOutlookStatus(u.id);
   if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0, cancelled: 0 });
   const counts = await pullOutlookEvents(u.org_id, u.id);
+  res.json({ connected: true, configured: true, ...counts });
+}));
+
+// ── Gmail sync OAuth ─────────────────────────────────────────────────────
+// A separate per-user connection from Google Calendar above — different
+// scopes (gmail.readonly/gmail.metadata, not calendar.events), so a rep's
+// existing Calendar connection does not imply Gmail is connected, and
+// vice versa. Shares the same Google OAuth app/callback (kind:
+// 'gmail_oauth' routes it in app.ts) — see gmail.service.ts.
+router.get('/gmail/authorize', wrap(async (req, res) => {
+  if (!gmailConfigured()) throw new AppError(500, 'Google OAuth is not configured', 'NOT_CONFIGURED');
+  const u = reqUser(req);
+  const ret = typeof req.query.return === 'string' && req.query.return.startsWith('/dashboard/')
+    ? req.query.return
+    : undefined;
+  const state = jwt.sign(
+    { uid: u.id, oid: u.org_id, pk: currentProjectKey(), kind: 'gmail_oauth', ...(ret ? { ret } : {}) },
+    stateSecret(),
+    { expiresIn: '10m' },
+  );
+  res.json({ url: buildGmailAuthUrl(state) });
+}));
+
+router.get('/gmail/status', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!gmailConfigured()) return res.json({ connected: false, configured: false });
+  const s = await getGmailStatus(u.id);
+  res.json({ ...s, configured: true });
+}));
+
+router.delete('/gmail', wrap(async (req, res) => {
+  const u = reqUser(req);
+  await disconnectGmail(u.id);
+  res.status(204).end();
+}));
+
+// Pull the rep's recent Gmail threads into crm_activities as logged
+// `type: 'email'` activities. One-way (Gmail → CRM only) — there is no
+// push counterpart, unlike /google/sync and /outlook/sync.
+router.post('/gmail/sync', wrap(async (req, res) => {
+  const u = reqUser(req);
+  if (!gmailConfigured()) return res.json({ connected: false, configured: false, imported: 0, updated: 0 });
+  const status = await getGmailStatus(u.id);
+  if (!status.connected) return res.json({ connected: false, configured: true, imported: 0, updated: 0 });
+  const counts = await pullGmailThreads(u.org_id, u.id);
   res.json({ connected: true, configured: true, ...counts });
 }));
 

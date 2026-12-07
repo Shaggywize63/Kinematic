@@ -413,11 +413,18 @@ app.use(`${V1}/integrations`, integrationsPublicRoutes);
 // Public Google OAuth callback — Google redirects without an auth
 // header so this MUST be mounted before the requireAuth gate. The
 // state JWT carries the user id, so we still verify identity.
+//
+// Also serves Gmail sync's OAuth round-trip (kind: 'gmail_oauth'): Gmail
+// rides the same Google OAuth app (GOOGLE_OAUTH_CLIENT_ID/SECRET/
+// REDIRECT_URI) as Calendar — it just requests different scopes — so it
+// reuses this exact already-registered redirect URI rather than needing
+// its own callback path + a second Google Cloud Console registration.
+// The two integrations are otherwise unrelated: separate token tables
+// (user_google_integrations vs user_gmail_integrations), separate
+// connect/disconnect, dispatched purely by the state JWT's `kind`.
 app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
   try {
     const { default: jwt } = await import('jsonwebtoken');
-    const { completeOAuth, isConfigured } = await import('./services/integrations/googleCalendar.service');
-    const { runWithProject, isKnownProject, resolveProjectForUserIdAsync } = await import('./lib/projects');
     const dashUrl = process.env.DASHBOARD_URL || 'http://localhost:3000';
     // Where to land after consent. Default: the Activities calendar view (where
     // the calendar banner lives). A `ret` path in the state (in-app /dashboard/
@@ -425,9 +432,6 @@ app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
     const defaultBack = `${dashUrl}/dashboard/crm/activities?layout=calendar`;
     const withParam = (base: string, k: string, v: string) =>
       `${base}${base.includes('?') ? '&' : '?'}${k}=${encodeURIComponent(v)}`;
-    if (!isConfigured()) {
-      return res.redirect(withParam(defaultBack, 'error', 'not_configured'));
-    }
     const code  = String(req.query.code || '');
     const state = String(req.query.state || '');
     const err   = String(req.query.error || '');
@@ -436,19 +440,27 @@ app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
     if (state) { try { payload = jwt.verify(state, secret) as typeof payload; } catch { payload = null; } }
     const ret = payload && typeof payload.ret === 'string' && payload.ret.startsWith('/dashboard/') ? payload.ret : null;
     const back = ret ? `${dashUrl}${ret}` : defaultBack;
+    const isGmail = payload?.kind === 'gmail_oauth';
+    const svc = isGmail
+      ? await import('./services/integrations/gmail.service')
+      : await import('./services/integrations/googleCalendar.service');
+    if (!svc.isConfigured()) {
+      return res.redirect(withParam(defaultBack, 'error', 'not_configured'));
+    }
     if (err) return res.redirect(withParam(back, 'error', err));
     if (!code || !state) return res.redirect(withParam(back, 'error', 'missing_params'));
-    if (!payload || payload.kind !== 'google_oauth' || !payload.uid || !payload.oid) {
+    if (!payload || (payload.kind !== 'google_oauth' && payload.kind !== 'gmail_oauth') || !payload.uid || !payload.oid) {
       return res.redirect(withParam(back, 'error', 'invalid_state'));
     }
     // This callback carries no X-Kinematic-Project header (it's a raw Google
     // redirect), so we MUST set the project context explicitly before the write.
     // Prefer the project pinned into the state at authorize time; fall back to
     // resolving it from the user id for links minted before that pin existed.
+    const { runWithProject, isKnownProject, resolveProjectForUserIdAsync } = await import('./lib/projects');
     const projectKey = payload.pk && isKnownProject(payload.pk)
       ? payload.pk
       : await resolveProjectForUserIdAsync(payload.uid);
-    const { email } = await runWithProject(projectKey, () => completeOAuth(payload!.uid, payload!.oid, code));
+    const { email } = await runWithProject(projectKey, () => svc.completeOAuth(payload!.uid, payload!.oid, code));
     return res.redirect(withParam(back, 'connected', email));
   } catch (e) { next(e); }
 });
