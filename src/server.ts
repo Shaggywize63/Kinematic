@@ -21,6 +21,7 @@ import { runScheduledTasks, runProactiveNudges } from './services/crm/ai/kiniSch
 import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.service';
 import { recomputeGhostRiskBatch } from './services/crm/ai/coldLeadRisk.service';
 import { runPipelineAnomalySweep } from './services/crm/ai/pipelineAnomaly.service';
+import { runDueSteps } from './services/crm/ai/outreachSequence.service';
 import { sweepAbandonedPrequalSessions } from './services/crm/ai/leadPrequal.service';
 import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
@@ -311,6 +312,25 @@ if (String(process.env.CRM_PIPELINE_ANOMALY_SWEEP_ENABLED ?? 'true').toLowerCase
       .catch((e) => logger.warn(`[pipeline-anomaly-sweep] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[pipeline-anomaly-sweep] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
+}
+
+// AI-drafted outreach sequences (Module 8). Sends every due step
+// (runDueSteps — see outreachSequence.service.ts) on an active sequence:
+// an email via sendEmail(), or a crm_activities task for the rep. No LLM
+// cost per tick — the sequence was drafted once, at creation time. Also
+// reachable via /api/v1/cron/outreach-sequence-sweep. Toggle with
+// CRM_OUTREACH_SWEEP_ENABLED=false; tune with
+// CRM_OUTREACH_SWEEP_INTERVAL_SEC (default 300s — unlike the pipeline
+// sweep this is time-sensitive: a step scheduled for "today" should go
+// out within minutes, not sit for 20) and CRM_OUTREACH_SWEEP_LIMIT.
+if (String(process.env.CRM_OUTREACH_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_OUTREACH_SWEEP_INTERVAL_SEC ?? 300)) * 1000;
+  const limit = Math.max(1, Number(process.env.CRM_OUTREACH_SWEEP_LIMIT ?? 200));
+  setInterval(() => {
+    forEachProject('outreach-sequence-sweep', () => runDueSteps({ limit }))
+      .catch((e) => logger.warn(`[outreach-sequence-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[outreach-sequence-sweep] scheduler enabled (every ${everyMs / 1000}s, limit ${limit}, all projects)`);
 }
 
 // Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual

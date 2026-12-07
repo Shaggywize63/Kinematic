@@ -25,6 +25,7 @@ import { reconcileCallRecordings } from '../services/crm/ai/callRecordingPull.se
 import { runRetentionPurge } from '../services/crm/retention.service';
 import { recomputeGhostRiskBatch } from '../services/crm/ai/coldLeadRisk.service';
 import { runPipelineAnomalySweep } from '../services/crm/ai/pipelineAnomaly.service';
+import { runDueSteps } from '../services/crm/ai/outreachSequence.service';
 import { sweepAbandonedPrequalSessions } from '../services/crm/ai/leadPrequal.service';
 import {
   pullEvents as pullGoogleEvents,
@@ -775,6 +776,27 @@ router.post('/pipeline-anomaly-sweep', requireEdgeSecret, async (req, res) => {
     res.json({ success: true, data: out });
   } catch (err: any) {
     logger.error(`[cron] pipeline-anomaly-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/outreach-sequence-sweep
+ *
+ * Module 8 (AI-drafted outreach sequences): sends every due step
+ * (runDueSteps — see outreachSequence.service.ts) on an active sequence —
+ * an email via sendEmail(), or a crm_activities task for the rep. No LLM
+ * cost (the sequence was drafted once, at creation time). Schedule every
+ * 5-15 minutes; also runs as an in-process tick (see server.ts). Body:
+ * { all_projects?, project?, limit? }.
+ */
+router.post('/outreach-sequence-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string; limit?: number };
+    const out = await runForRequestedProjects(body, () => runDueSteps({ limit: body.limit }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] outreach-sequence-sweep crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });

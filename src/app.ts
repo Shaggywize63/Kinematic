@@ -16,6 +16,7 @@ import leadEnrichmentRoutes from './routes/crm/lead-enrichment.routes';
 import leadDuplicatesRoutes from './routes/crm/lead-duplicates.routes';
 import leadSentimentRoutes from './routes/crm/lead-sentiment.routes';
 import pipelineAnomaliesRoutes from './routes/crm/pipeline-anomalies.routes';
+import outreachSequencesRoutes from './routes/crm/outreach-sequences.routes';
 
 import { logger } from './lib/logger';
 import { notFoundHandler } from './middleware/errorHandler';
@@ -826,6 +827,7 @@ app.use(`${V1}/crm/ai/lead-enrichment`, requireAuth, leadEnrichmentRoutes);
 app.use(`${V1}/crm/ai/lead-duplicates`, requireAuth, leadDuplicatesRoutes);
 app.use(`${V1}/crm/ai/lead-sentiment`, requireAuth, leadSentimentRoutes);
 app.use(`${V1}/crm/ai/pipeline-anomalies`, requireAuth, pipelineAnomaliesRoutes);
+app.use(`${V1}/crm/ai/outreach-sequences`, requireAuth, outreachSequencesRoutes);
 app.use(`${V1}/crm/leads`,                    requireAuth, leadUpdatesRoutes);
 // Public verified-sender confirmation — split out from the auth-gated
 // verified-senders router because the recipient clicking the link in their
