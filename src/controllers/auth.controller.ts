@@ -9,11 +9,12 @@ import { DEMO_ORG_ID, DEMO_USER_ID } from '../utils/demoData';
 import { resolveEntitlements } from '../lib/entitlements';
 import { deriveAppUi } from '../lib/appItems';
 import { invalidateAuthCache } from '../middleware/auth';
-import { resolveProjectForEmailAsync, currentProjectKey, listProjectKeys, anonClientFor } from '../lib/projects';
+import { resolveProjectForEmailAsync, currentProjectKey, listProjectKeys, anonClientFor, runWithProject, adminClientFor } from '../lib/projects';
 import { performRefresh, forgetRefreshReplay } from '../lib/authRefresh';
 import { rotateDeviceSession, buildDeviceLabel } from '../lib/deviceSession';
 import { checkClientAccess } from '../lib/clientAccess';
 import * as passwordReset from '../services/auth/passwordReset.service';
+import { SSO_PROVIDERS, isSsoProvider, isSsoProjectAllowed, isSsoProviderEnabled, buildSsoAuthorizeUrl } from '../lib/sso';
 
 // GET /api/v1/auth/project-for-email?email=...
 // Pre-login lookup so the web dashboard (single URL, multiple Supabase
@@ -118,6 +119,143 @@ async function getClientAppUiConfig(clientId: string | null | undefined): Promis
     return cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : {};
   } catch { return {}; }
 }
+
+// ── SSO (Phase 4 of the integrations plan) ──────────────────────────────
+// Scope for this first cut: WEB DASHBOARD ONLY (mobile stays password-only
+// — see the plan's open questions) and, per CLAUDE.md's default-tenant
+// rule, the `kinematic` project only (see lib/sso.ts). Flow:
+//   1. GET  /auth/sso/:provider/start    → 302 to this project's own GoTrue
+//      /authorize, which runs the OAuth dance itself.
+//   2. GoTrue redirects the BROWSER (not us) to the dashboard's
+//      /login/sso-callback with the session in the URL fragment — a
+//      fragment never reaches a server, hence the dashboard page reads it
+//      client-side and POSTs the access_token here.
+//   3. POST /auth/sso/:provider/complete verifies that token against the
+//      SAME project's GoTrue, matches the email against an EXISTING users
+//      row (no auto-create — an admin must invite the user first), and
+//      returns the same login payload shape /auth/login does.
+
+// GET /api/v1/auth/sso/providers?project=kinematic
+export const ssoProviders = asyncHandler<Request>(async (req, res) => {
+  const project = String(req.query.project || '').trim().toLowerCase() || 'kinematic';
+  const data: Record<string, boolean> = {};
+  for (const p of SSO_PROVIDERS) data[p] = isSsoProviderEnabled(project, p);
+  return ok(res, data);
+});
+
+// GET /api/v1/auth/sso/:provider/start?project=kinematic
+export const ssoStart = (req: Request, res: Response) => {
+  const provider = String(req.params.provider || '').toLowerCase();
+  const project = String(req.query.project || '').trim().toLowerCase() || 'kinematic';
+  const dashUrl = process.env.DASHBOARD_URL || 'http://localhost:3000';
+  const loginUrl = `${dashUrl.replace(/\/$/, '')}/login`;
+  if (!isSsoProvider(provider) || !isSsoProviderEnabled(project, provider)) {
+    return res.redirect(`${loginUrl}?sso_error=not_enabled`);
+  }
+  return res.redirect(buildSsoAuthorizeUrl(project, provider, dashUrl));
+};
+
+const ssoCompleteSchema = z.object({
+  access_token: z.string().min(10),
+  refresh_token: z.string().optional(),
+  expires_at: z.number().optional(),
+});
+
+// POST /api/v1/auth/sso/:provider/complete?project=kinematic
+export const ssoComplete = asyncHandler<Request>(async (req, res) => {
+  const provider = String(req.params.provider || '').toLowerCase();
+  const project = String(req.query.project || (req.body as { project?: unknown })?.project || '').trim().toLowerCase() || 'kinematic';
+  if (!isSsoProvider(provider) || !isSsoProjectAllowed(project) || !isSsoProviderEnabled(project, provider)) {
+    return forbidden(res, 'SSO is not enabled for this provider/tenant.');
+  }
+  const body = ssoCompleteSchema.safeParse(req.body);
+  if (!body.success) return badRequest(res, 'Validation failed', body.error.errors);
+
+  return runWithProject(project, async () => {
+    const admin = adminClientFor(project);
+    const { data: gtUser, error: gtErr } = await admin.auth.getUser(body.data.access_token);
+    if (gtErr || !gtUser?.user?.email) {
+      return unauthorized(res, 'Invalid SSO session. Please try signing in again.');
+    }
+    const email = gtUser.user.email.toLowerCase();
+
+    // No auto-create: an admin must have already invited this email, per the
+    // plan's provisioning rule. Soft-deleted rows don't count as an account.
+    const { data: userProfile, error: profileError } = await admin
+      .from('users')
+      .select('id, org_id, client_id, name, email, role, is_active, is_read_only, must_change_password, org_role_id, organisations!org_id(name)')
+      .eq('email', email)
+      .is('deleted_at', null)
+      .maybeSingle();
+
+    if (profileError || !userProfile) {
+      logger.warn(`[Auth] SSO login via ${provider} for ${email} — no matching account in project ${project}`);
+      return res.status(403).json({
+        success: false,
+        error: `No Kinematic account found for ${email}. Ask your admin to invite you first.`,
+        code: 'SSO_NO_ACCOUNT',
+      });
+    }
+    if (!userProfile.is_active) return unauthorized(res, 'Account is deactivated. Contact your admin.');
+
+    if (userProfile.role !== 'super_admin') {
+      const clientAccess = await checkClientAccess(userProfile.client_id);
+      if (clientAccess.blocked) {
+        return res.status(403).json({
+          success: false,
+          error: clientAccess.message,
+          code: clientAccess.reason === 'trial_ended' ? 'TRIAL_ENDED' : 'CLIENT_INACTIVE',
+        });
+      }
+    }
+
+    const { data: permsData } = await admin.from('user_module_permissions').select('module_id').eq('user_id', userProfile.id);
+    let permissions = permsData?.map((p) => p.module_id) || [];
+    let orgRoleDataScope: string | null = null;
+    let orgRoleName: string | null = null;
+    if (userProfile.org_role_id) {
+      const { data: roleRow } = await admin.from('org_roles').select('permissions, data_scope, name').eq('id', userProfile.org_role_id).single();
+      if (Array.isArray(roleRow?.permissions)) permissions = (roleRow!.permissions as string[]).filter(Boolean);
+      orgRoleDataScope = (roleRow as { data_scope?: string | null } | null)?.data_scope ?? null;
+      orgRoleName = (roleRow as { name?: string | null } | null)?.name ?? null;
+    }
+
+    const { data: cityRows } = await admin.from('user_city_assignments').select('cities!city_id(name)').eq('user_id', userProfile.id);
+    const assignedCityNames = ((cityRows || []) as Array<{ cities: { name?: string } | { name?: string }[] | null }>)
+      .map((row) => (Array.isArray(row.cities) ? row.cities[0] : row.cities)?.name)
+      .filter((n): n is string => !!n);
+
+    const entitlements = await resolveEntitlements({ role: userProfile.role, clientId: userProfile.client_id, orgId: userProfile.org_id });
+    const locationPingIntervalSeconds = await getLocationPingIntervalSeconds(userProfile.org_id);
+    const businessType = await getCrmBusinessType(userProfile.org_id, userProfile.client_id);
+    const appUiConfig = deriveAppUi(await getClientAppUiConfig(userProfile.client_id), entitlements);
+
+    logger.info(`[Auth] SSO login via ${provider} for ${email} (project=${project})`);
+
+    return ok(res, {
+      access_token: body.data.access_token,
+      refresh_token: body.data.refresh_token ?? null,
+      expires_at: body.data.expires_at ?? null,
+      session_id: null,
+      user: {
+        ...userProfile,
+        org_name: (userProfile as { organisations?: { name?: string } | null }).organisations?.name ?? null,
+        permissions,
+        assigned_city_names: assignedCityNames,
+        enabled_modules: entitlements.enabled_modules,
+        enabled_packages: entitlements.enabled_packages,
+        entitlements_strict: entitlements.strict === true,
+        location_ping_interval_seconds: locationPingIntervalSeconds,
+        business_type: businessType,
+        app_ui_config: appUiConfig,
+        org_role_data_scope: orgRoleDataScope,
+        org_role_name: orgRoleName,
+        active_session_id: null,
+        sso_provider: provider,
+      },
+    });
+  });
+});
 
 // POST /api/v1/auth/login
 export const login = asyncHandler<Request>(async (req, res) => {
