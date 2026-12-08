@@ -64,7 +64,7 @@ const seesAllClients = (user: { role?: string | null; email?: string | null }): 
   (user.role || '').toLowerCase() === 'super_admin'
   && CROSS_ORG_SUPERADMIN_EMAILS.has((user.email || '').trim().toLowerCase());
 
-function orgSlug(name: string): string {
+export function orgSlug(name: string): string {
   const base = (name || 'client').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'client';
   return `${base}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -105,6 +105,91 @@ async function resolveCapTarget(client: {
     if (org) return { admin: remote, orgId: org };
   }
   return { admin: supabaseAdmin, orgId: client.org_id ?? null };
+}
+
+/**
+ * Resolve a client's PRODUCTION org id + the Supabase project it lives in —
+ * the same resolution "Login as client" uses (loginAsClientCredentials below),
+ * so a staging org created here lines up with what that login enters. Prefers
+ * the cross-project linked client's org, then an explicit login_org_id
+ * override, then the client's own org_id.
+ */
+async function resolveProdOrgForClient(client: {
+  org_id?: string; data_project_key?: string; data_client_id?: string; login_org_id?: string;
+}): Promise<{ project: string; remote: SupabaseClient; orgId: string | null }> {
+  const dataProjectRaw = client.data_project_key;
+  const targetProject = (dataProjectRaw && isKnownProject(dataProjectRaw)) ? dataProjectRaw : currentProjectKey();
+  const remote = adminClientFor(targetProject);
+
+  let prodOrg: string | null = null;
+  const dataClientId = client.data_client_id;
+  if (dataClientId && isUUID(dataClientId)) {
+    const { data: lc } = await remote.from('clients').select('org_id').eq('id', dataClientId).maybeSingle();
+    prodOrg = (lc as { org_id?: string } | null)?.org_id ?? null;
+  }
+  if (!prodOrg) {
+    const loginOrg = client.login_org_id;
+    prodOrg = (typeof loginOrg === 'string' && isUUID(loginOrg)) ? loginOrg : (client.org_id ?? null);
+  }
+  return { project: targetProject, remote, orgId: prodOrg };
+}
+
+/** Which clients already have a staging org (keyed by client id). Batches the
+ *  `organisations` lookup per project, so N clients cost one query per
+ *  project instead of N queries. */
+async function readHasStaging(clients: Array<{
+  id: string; org_id?: string; data_project_key?: string; data_client_id?: string; login_org_id?: string;
+}>): Promise<Record<string, boolean>> {
+  const out: Record<string, boolean> = {};
+  const byProject = new Map<string, { remote: SupabaseClient; entries: Array<{ id: string; orgId: string }> }>();
+  for (const c of clients) {
+    const { project, remote, orgId } = await resolveProdOrgForClient(c);
+    if (!orgId) { out[c.id] = false; continue; }
+    let g = byProject.get(project);
+    if (!g) { g = { remote, entries: [] }; byProject.set(project, g); }
+    g.entries.push({ id: c.id, orgId });
+  }
+  for (const [, g] of byProject) {
+    const orgIds = Array.from(new Set(g.entries.map(e => e.orgId)));
+    const { data } = await g.remote.from('organisations').select('promotes_to').eq('environment', 'staging').in('promotes_to', orgIds);
+    const staged = new Set((data || []).map((r: { promotes_to?: string }) => r.promotes_to));
+    for (const e of g.entries) out[e.id] = staged.has(e.orgId);
+  }
+  return out;
+}
+
+/**
+ * Create (or return, if one already exists) a staging org promoting into
+ * `prodOrgId`, seeded from clone_org_config. Idempotent — safe to call
+ * repeatedly (e.g. from the bulk backfill) without creating duplicates, since
+ * `organisations` has no uniqueness constraint on `promotes_to` and a second
+ * call would otherwise create a second staging org for the same prod org.
+ */
+async function ensureStagingOrg(remote: SupabaseClient, prodOrgId: string): Promise<{ stagingOrgId: string; created: boolean }> {
+  const { data: existing } = await remote
+    .from('organisations').select('id').eq('promotes_to', prodOrgId).eq('environment', 'staging').maybeSingle();
+  if (existing) return { stagingOrgId: (existing as { id: string }).id, created: false };
+
+  const { data: prod, error: prodErr } = await remote
+    .from('organisations').select('id, name, environment').eq('id', prodOrgId).maybeSingle();
+  if (prodErr || !prod) throw new Error('Production org not found');
+  const prodRow = prod as { id: string; name: string; environment?: string };
+  if (prodRow.environment === 'staging') throw new Error('This org is itself a staging org');
+
+  const { data: staging, error: createErr } = await remote
+    .from('organisations')
+    .insert({ name: `${prodRow.name} (Staging)`, slug: orgSlug(`${prodRow.name} staging`), environment: 'staging', promotes_to: prodOrgId })
+    .select('id').single();
+  if (createErr || !staging) throw new Error(`Staging org creation failed: ${createErr?.message || 'unknown'}`);
+  const stagingId = (staging as { id: string }).id;
+
+  const { error: cloneErr } = await remote.rpc('clone_org_config', { p_src: prodOrgId, p_dst: stagingId });
+  if (cloneErr) {
+    // Don't leave an empty, unseeded shell behind if the clone failed partway.
+    await remote.from('organisations').delete().eq('id', stagingId);
+    throw new Error(`Config clone failed: ${cloneErr.message}`);
+  }
+  return { stagingOrgId: stagingId, created: true };
 }
 
 // Normalise a max-active-users input to a positive int or null (null = no cap).
@@ -303,6 +388,28 @@ async function readRenewalInfo(clients: Array<Record<string, any>>, user: { org_
 }
 
 /**
+ * Clients visible to this caller (same scoping getClients has always used):
+ * a client-pinned caller sees only their own client; everyone else sees the
+ * clients their own org owns, except the CROSS_ORG_SUPERADMIN_EMAILS allow-
+ * list, which sees every live client across all orgs. Excludes soft-deleted
+ * rows (settings.deleted_at set) — hard delete is blocked by FK constraints
+ * from activities/leads/etc., so deletion flags the row instead.
+ */
+async function visibleLiveClients(user: { client_id?: string | null; org_id?: string; role?: string | null; email?: string | null }) {
+  let query = supabaseAdmin.from('clients').select('*').order('name');
+  if (isUUID(user.client_id)) {
+    query = query.eq('id', user.client_id);
+  } else if (!seesAllClients(user)) {
+    query = query.eq(ownerColumn(), user.org_id);
+  }
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data || []).filter(
+    (c) => !(c as { settings?: { deleted_at?: unknown } | null }).settings?.deleted_at
+  );
+}
+
+/**
  * GET /api/v1/clients
  * Admin only: List all clients for the organization
  */
@@ -319,33 +426,13 @@ export const getClients = asyncHandler(async (req: AuthRequest, res: Response) =
   // whose owner_org_id is the Kinematic parent org. EVERYONE else — including
   // non-allow-listed super-admins — stays scoped to the clients their own org
   // owns, so per-tenant isolation is unchanged for them.
-  let query = supabaseAdmin
-    .from('clients')
-    .select('*')
-    .order('name');
-  if (isUUID(user.client_id)) {
-    // Client-pinned caller (a customer's own admin login) — their own client and
-    // nothing else. Checked FIRST because a client's staff legitimately hold
-    // `admin` / `main_admin`, which satisfies this route's requireRole and used
-    // to fall through to the org filter below: every client their owner org
-    // holds came back, so one customer's admin could enumerate the others.
-    query = query.eq('id', user.client_id);
-  } else if (!seesAllClients(user)) {
-    query = query.eq(ownerColumn(), user.org_id);
-  }
-  const { data, error } = await query;
-
-  if (error) {
-    badRequest(res, error.message);
+  let liveClients: Array<Record<string, any>>;
+  try {
+    liveClients = await visibleLiveClients(user);
+  } catch (e: any) {
+    badRequest(res, e?.message || 'Failed to load clients');
     return;
   }
-
-  // Exclude soft-deleted clients (settings.deleted_at is set). Hard delete is
-  // blocked by FK constraints from activities/leads/etc., so deletion is a
-  // soft-delete that flags the row; the list must hide flagged rows.
-  const liveClients = (data || []).filter(
-    (c) => !(c as { settings?: { deleted_at?: unknown } | null }).settings?.deleted_at
-  );
 
   // Fetch module entitlements for each client (excludes universal modules,
   // which are always-on via the v_client_enabled_modules view).
@@ -365,6 +452,7 @@ export const getClients = asyncHandler(async (req: AuthRequest, res: Response) =
   const nextPayments = await readNextPayments(liveClients as Array<Record<string, any>>, user);
   const renewals = await readRenewalInfo(liveClients as Array<Record<string, any>>, user);
   const kini = await readKiniLimits(liveClients as CapClient[]);
+  const hasStaging = await readHasStaging(liveClients as Array<{ id: string; org_id?: string; data_project_key?: string; data_client_id?: string; login_org_id?: string }>);
   const results = liveClients.map(client => ({
     ...client,
     max_active_users: caps[client.id] ?? null,
@@ -375,6 +463,7 @@ export const getClients = asyncHandler(async (req: AuthRequest, res: Response) =
     next_payment: nextPayments[client.id] ?? null,
     renewal: renewals[client.id] ?? null,
     overdue: overdueInfoFrom(nextPayments[client.id]),
+    has_staging: hasStaging[client.id] ?? false,
     modules: (accessData || [])
       .filter(a => a.client_id === client.id
         && (!a.expires_at || new Date(a.expires_at).getTime() > now))
@@ -382,6 +471,69 @@ export const getClients = asyncHandler(async (req: AuthRequest, res: Response) =
   }));
 
   ok(res, results);
+});
+
+/**
+ * POST /api/v1/clients/:id/staging
+ * Super-admin: create (or return, if one already exists) this client's
+ * staging org, seeded from its production config via clone_org_config.
+ * Idempotent — safe to click more than once.
+ */
+export const createClientStaging = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const { id } = req.params;
+  if (!isUUID(id)) { notFound(res, 'Invalid client ID'); return; }
+
+  // Super-admin-only route (see routes), and staging is a config-promotion
+  // concern rather than a per-tenant one, so — like loginAsClientCredentials —
+  // this is NOT scoped by the caller's own org.
+  const { data: client, error } = await supabaseAdmin.from('clients').select('*').eq('id', id).single();
+  if (error || !client) { notFound(res, 'Client not found'); return; }
+
+  const { remote, orgId: prodOrgId } = await resolveProdOrgForClient(client as Record<string, any>);
+  if (!prodOrgId) { badRequest(res, 'This client has no production org to stage'); return; }
+
+  try {
+    const { stagingOrgId, created } = await ensureStagingOrg(remote, prodOrgId);
+    logger.info(`[Env] ${created ? 'created' : 'found existing'} staging org ${stagingOrgId} for client ${id} (prod org ${prodOrgId})`);
+    ok(res, { staging_org_id: stagingOrgId, created });
+  } catch (e: any) {
+    badRequest(res, e?.message || 'Staging org creation failed');
+  }
+});
+
+/**
+ * POST /api/v1/clients/staging/bulk-create
+ * Super-admin: create a staging org for every client visible to this caller
+ * that doesn't already have one (the self-service backfill for existing
+ * clients created before this feature). One client's failure is reported but
+ * never blocks the rest.
+ */
+export const bulkCreateStaging = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  let clients: Array<Record<string, any>>;
+  try {
+    clients = await visibleLiveClients(user);
+  } catch (e: any) {
+    badRequest(res, e?.message || 'Failed to load clients');
+    return;
+  }
+
+  const results: Array<{ client_id: string; name: string; staging_org_id?: string; created?: boolean; error?: string }> = [];
+  for (const client of clients) {
+    const { remote, orgId: prodOrgId } = await resolveProdOrgForClient(client as Record<string, any>);
+    if (!prodOrgId) { results.push({ client_id: client.id, name: client.name, error: 'No production org' }); continue; }
+    try {
+      const { stagingOrgId, created } = await ensureStagingOrg(remote, prodOrgId);
+      results.push({ client_id: client.id, name: client.name, staging_org_id: stagingOrgId, created });
+    } catch (e: any) {
+      results.push({ client_id: client.id, name: client.name, error: e?.message || 'failed' });
+    }
+  }
+  const createdCount = results.filter(r => r.created).length;
+  const existingCount = results.filter(r => r.staging_org_id && !r.created).length;
+  const failedCount = results.filter(r => r.error).length;
+  logger.info(`[Env] bulk-create-staging by ${user.id}: ${createdCount} created, ${existingCount} already existed, ${failedCount} failed`);
+  ok(res, { results, created: createdCount, existing: existingCount, failed: failedCount });
 });
 
 /**

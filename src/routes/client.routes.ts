@@ -17,6 +17,10 @@ router.delete('/:id',           requireAuth, requireRole('admin', 'super_admin')
 router.post('/:id/login-as',    requireAuth, requireRole('super_admin'), clientCtrl.loginAsClientCredentials);
 // (legacy) org-scoped impersonation token — kept for backward compatibility.
 router.post('/:id/impersonate', requireAuth, requireRole('super_admin'), clientCtrl.impersonateClient);
+// Self-service config staging: create a client's staging org (idempotent) and
+// a bulk backfill for every client that doesn't have one yet.
+router.post('/staging/bulk-create', requireAuth, requireRole('super_admin'), clientCtrl.bulkCreateStaging);
+router.post('/:id/staging',     requireAuth, requireRole('super_admin'), clientCtrl.createClientStaging);
 router.get('/:id/modules',      requireAuth, requireRole('admin', 'super_admin'), clientCtrl.getClientModules);
 router.post('/:id/packages',    requireAuth, requireRole('admin', 'super_admin'), clientCtrl.grantClientPackages);
 // Which notifications from the catalogue this client receives (none by default).
