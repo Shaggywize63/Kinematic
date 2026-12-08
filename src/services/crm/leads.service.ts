@@ -7,6 +7,8 @@ import { currentProjectKey, DEFAULT_PROJECT } from '../../lib/projects';
 import { isSteelDealerClient } from '../../lib/steelDealer';
 import { AppError, sanitisePostgrestSearch } from '../../utils';
 import * as scoring from './ai/leadScoring.service';
+import * as enrichment from './ai/leadEnrichment.service';
+import * as duplicateDetection from './ai/leadDuplicate.service';
 import * as dedup from './dedup.service';
 import * as assignment from './assignment.service';
 import * as automations from './automations.service';
@@ -360,6 +362,17 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
 
   // Async LLM rerank, in-process (was the crm-rescore-lead edge function).
   scoring.rerankLeadAsync(org_id, data.id).catch(() => {});
+
+  // Module 4 (lead enrichment): one-shot LLM inference of industry/company
+  // size/deal-value/urgency from what's already on the lead. Fire-and-forget
+  // — never blocks or fails the create call; a later manual "Enrich now" can
+  // retry if this attempt fails.
+  enrichment.enrichLeadAsync(org_id, data.id).catch(() => {});
+
+  // Module 5 (semantic duplicate detection): one-shot fuzzy-candidate +
+  // LLM check against the org's other leads. Fire-and-forget — never
+  // blocks or fails the create call.
+  duplicateDetection.checkForDuplicatesAsync(org_id, data.id).catch(() => {});
 
   // Fire any automations subscribed to lead_created. Non-blocking — a
   // misconfigured automation can't 500 the create call.
@@ -796,6 +809,8 @@ export async function listLeadsWithCount(
     score: 'score',
     company: 'company',
     status: 'status',
+    ghost_risk: 'ghost_risk_score',
+    prequal: 'prequal_score',
   };
   if (sortKey && SORT_COLUMNS[sortKey]) {
     if (sinkTerminal) q = q.order('status_rank', { ascending: true, nullsFirst: false });

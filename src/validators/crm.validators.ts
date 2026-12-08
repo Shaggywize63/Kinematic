@@ -811,6 +811,10 @@ export const assignmentRuleSchema = z.object({
   assign_to_team_id: optionalUuid,
   round_robin_pool: z.array(uuid).optional().nullable(),
   pipeline_id: optionalUuid,
+  // 'round_robin' (default) rotates round_robin_pool in turn; 'ai' ranks the
+  // same pool by historical conversion fit for the incoming lead and picks
+  // the top candidate (see leadRouting.service.ts).
+  assign_mode: z.enum(['round_robin', 'ai']).optional(),
 });
 
 // ── After-Sales Feedback module (telecaller Phase 1) ──────────────────────

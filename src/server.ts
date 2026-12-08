@@ -19,6 +19,11 @@ import { runMissedVisitScan, runStockExpiryScan, runLowStockScan, runTrackingPau
 import { dispatchInvoiceRenewalReminders } from './services/finance/recurringReminders.service';
 import { runScheduledTasks, runProactiveNudges } from './services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from './services/crm/ai/callRecordingPull.service';
+import { recomputeGhostRiskBatch } from './services/crm/ai/coldLeadRisk.service';
+import { runPipelineAnomalySweep } from './services/crm/ai/pipelineAnomaly.service';
+import { runDueSteps } from './services/crm/ai/outreachSequence.service';
+import { runVoiceOfCustomerSweep } from './services/crm/ai/voiceOfCustomer.service';
+import { sweepAbandonedPrequalSessions } from './services/crm/ai/leadPrequal.service';
 import { runIndiamartPullAllProjects } from './services/crm/integrations/indiamartPull.service';
 import { deactivateExpiredTrials } from './lib/clientAccess';
 import { knownProjectKeys, runWithProject } from './lib/projects';
@@ -273,6 +278,96 @@ if (String(process.env.CRM_INDIAMART_PULL_ENABLED ?? 'true').toLowerCase() !== '
       .catch((e) => logger.warn(`[indiamart-pull] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[indiamart-pull] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
+}
+
+// Cold-lead / ghosting-risk sweep (Module 3). Pure-stats rescoring of up to
+// `limit` open leads per tick, across all tenants — no LLM cost (see
+// coldLeadRisk.service.ts). Also reachable via the
+// /api/v1/cron/cold-lead-risk-sweep endpoint. Toggle with
+// CRM_GHOST_RISK_SWEEP_ENABLED=false; tune with CRM_GHOST_RISK_SWEEP_INTERVAL_SEC
+// (default 600s) and CRM_GHOST_RISK_SWEEP_LIMIT (leads per tick per project,
+// default 300).
+if (String(process.env.CRM_GHOST_RISK_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_GHOST_RISK_SWEEP_INTERVAL_SEC ?? 600)) * 1000;
+  const limit = Math.max(1, Number(process.env.CRM_GHOST_RISK_SWEEP_LIMIT) || 300);
+  setInterval(() => {
+    forEachProject('ghost-risk-sweep', () => recomputeGhostRiskBatch({ limit }))
+      .catch((e) => logger.warn(`[ghost-risk-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[ghost-risk-sweep] scheduler enabled (every ${everyMs / 1000}s, ${limit}/tick, all projects)`);
+}
+
+// Pipeline anomaly detection (Module 7). Three pure-stats checks
+// (lead_volume_drop, win_rate_drop, stage_bottleneck — see
+// pipelineAnomaly.service.ts), each already bounded internally, run
+// project-wide every tick. Also reachable via the
+// /api/v1/cron/pipeline-anomaly-sweep endpoint. Toggle with
+// CRM_PIPELINE_ANOMALY_SWEEP_ENABLED=false; tune with
+// CRM_PIPELINE_ANOMALY_SWEEP_INTERVAL_SEC (default 1200s — this is an
+// aggregate check, not per-record, so it doesn't need cold-lead-risk's
+// tighter cadence).
+if (String(process.env.CRM_PIPELINE_ANOMALY_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(300, Number(process.env.CRM_PIPELINE_ANOMALY_SWEEP_INTERVAL_SEC ?? 1200)) * 1000;
+  setInterval(() => {
+    forEachProject('pipeline-anomaly-sweep', () => runPipelineAnomalySweep())
+      .catch((e) => logger.warn(`[pipeline-anomaly-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[pipeline-anomaly-sweep] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
+}
+
+// AI-drafted outreach sequences (Module 8). Sends every due step
+// (runDueSteps — see outreachSequence.service.ts) on an active sequence:
+// an email via sendEmail(), or a crm_activities task for the rep. No LLM
+// cost per tick — the sequence was drafted once, at creation time. Also
+// reachable via /api/v1/cron/outreach-sequence-sweep. Toggle with
+// CRM_OUTREACH_SWEEP_ENABLED=false; tune with
+// CRM_OUTREACH_SWEEP_INTERVAL_SEC (default 300s — unlike the pipeline
+// sweep this is time-sensitive: a step scheduled for "today" should go
+// out within minutes, not sit for 20) and CRM_OUTREACH_SWEEP_LIMIT.
+if (String(process.env.CRM_OUTREACH_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_OUTREACH_SWEEP_INTERVAL_SEC ?? 300)) * 1000;
+  const limit = Math.max(1, Number(process.env.CRM_OUTREACH_SWEEP_LIMIT ?? 200));
+  setInterval(() => {
+    forEachProject('outreach-sequence-sweep', () => runDueSteps({ limit }))
+      .catch((e) => logger.warn(`[outreach-sequence-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[outreach-sequence-sweep] scheduler enabled (every ${everyMs / 1000}s, limit ${limit}, all projects)`);
+}
+
+// Voice-of-customer trend mining (Module 9). One LLM call per (org, client)
+// pair with enough recent lead/activity text (see
+// voiceOfCustomer.service.ts) re-mines a rolling window and inserts a fresh
+// crm_voc_themes snapshot. Also reachable via
+// /api/v1/cron/voice-of-customer-sweep. Toggle with
+// CRM_VOC_SWEEP_ENABLED=false; tune with CRM_VOC_SWEEP_INTERVAL_SEC
+// (default 21600s / 6h -- a 14-day rolling window doesn't need a tighter
+// cadence than this, and it's the only Module-9+ sweep that spends an LLM
+// call per org rather than running pure stats).
+if (String(process.env.CRM_VOC_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(300, Number(process.env.CRM_VOC_SWEEP_INTERVAL_SEC ?? 21_600)) * 1000;
+  setInterval(() => {
+    forEachProject('voice-of-customer-sweep', () => runVoiceOfCustomerSweep())
+      .catch((e) => logger.warn(`[voice-of-customer-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[voice-of-customer-sweep] scheduler enabled (every ${everyMs / 1000}s, all projects)`);
+}
+
+// Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual
+// sessions 'abandoned' once nothing has been heard from the lead for 48h (see
+// leadPrequal.service.ts). Also reachable via the
+// /api/v1/cron/lead-prequal-abandon-sweep endpoint. Toggle with
+// CRM_PREQUAL_ABANDON_SWEEP_ENABLED=false; tune with
+// CRM_PREQUAL_ABANDON_SWEEP_INTERVAL_SEC (default 3600s — this only needs to
+// run hourly, not every few minutes like the ghost-risk sweep) and
+// CRM_PREQUAL_ABANDON_SWEEP_LIMIT (default 300).
+if (String(process.env.CRM_PREQUAL_ABANDON_SWEEP_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_PREQUAL_ABANDON_SWEEP_INTERVAL_SEC ?? 3600)) * 1000;
+  const limit = Math.max(1, Number(process.env.CRM_PREQUAL_ABANDON_SWEEP_LIMIT) || 300);
+  setInterval(() => {
+    forEachProject('prequal-abandon-sweep', () => sweepAbandonedPrequalSessions({ limit }))
+      .catch((e) => logger.warn(`[prequal-abandon-sweep] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[prequal-abandon-sweep] scheduler enabled (every ${everyMs / 1000}s, ${limit}/tick, all projects)`);
 }
 
 // Activity reminders. Frequent tick that turns scheduled CRM activities (call /

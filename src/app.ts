@@ -9,6 +9,15 @@ import aiRouter from './routes/ai.routes';
 import kiniRoutes from './routes/kini.routes';
 import leadNbaRoutes from './routes/crm/lead-nba.routes';
 import leadUpdatesRoutes from './routes/crm/lead-updates.routes';
+import leadRoutingRoutes from './routes/crm/lead-routing.routes';
+import coldLeadRiskRoutes from './routes/crm/cold-lead-risk.routes';
+import leadPrequalRoutes from './routes/crm/lead-prequal.routes';
+import leadEnrichmentRoutes from './routes/crm/lead-enrichment.routes';
+import leadDuplicatesRoutes from './routes/crm/lead-duplicates.routes';
+import leadSentimentRoutes from './routes/crm/lead-sentiment.routes';
+import pipelineAnomaliesRoutes from './routes/crm/pipeline-anomalies.routes';
+import outreachSequencesRoutes from './routes/crm/outreach-sequences.routes';
+import voiceOfCustomerRoutes from './routes/crm/voice-of-customer.routes';
 
 import { logger } from './lib/logger';
 import { notFoundHandler } from './middleware/errorHandler';
@@ -812,6 +821,15 @@ app.use(`${V1}/distribution/integrations`,   requireAuth,                       
 // whose router responds. Non-matching /leads/* and /ai/* paths fall
 // through to crmRoutes below, so the existing routes are untouched.
 app.use(`${V1}/crm/ai/next-best-action/lead`, requireAuth, leadNbaRoutes);
+app.use(`${V1}/crm/ai/lead-routing`, requireAuth, leadRoutingRoutes);
+app.use(`${V1}/crm/ai/cold-lead-risk`, requireAuth, coldLeadRiskRoutes);
+app.use(`${V1}/crm/ai/lead-prequal`, requireAuth, leadPrequalRoutes);
+app.use(`${V1}/crm/ai/lead-enrichment`, requireAuth, leadEnrichmentRoutes);
+app.use(`${V1}/crm/ai/lead-duplicates`, requireAuth, leadDuplicatesRoutes);
+app.use(`${V1}/crm/ai/lead-sentiment`, requireAuth, leadSentimentRoutes);
+app.use(`${V1}/crm/ai/pipeline-anomalies`, requireAuth, pipelineAnomaliesRoutes);
+app.use(`${V1}/crm/ai/outreach-sequences`, requireAuth, outreachSequencesRoutes);
+app.use(`${V1}/crm/ai/voice-of-customer`, requireAuth, voiceOfCustomerRoutes);
 app.use(`${V1}/crm/leads`,                    requireAuth, leadUpdatesRoutes);
 // Public verified-sender confirmation — split out from the auth-gated
 // verified-senders router because the recipient clicking the link in their

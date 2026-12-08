@@ -23,6 +23,11 @@ import { dispatchActivityReminders, dispatchUpcomingActivityReminders } from '..
 import { runScheduledTasks, runProactiveNudges } from '../services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from '../services/crm/ai/callRecordingPull.service';
 import { runRetentionPurge } from '../services/crm/retention.service';
+import { recomputeGhostRiskBatch } from '../services/crm/ai/coldLeadRisk.service';
+import { runPipelineAnomalySweep } from '../services/crm/ai/pipelineAnomaly.service';
+import { runDueSteps } from '../services/crm/ai/outreachSequence.service';
+import { runVoiceOfCustomerSweep } from '../services/crm/ai/voiceOfCustomer.service';
+import { sweepAbandonedPrequalSessions } from '../services/crm/ai/leadPrequal.service';
 import {
   pullEvents as pullGoogleEvents,
   isConfigured as googleConfigured,
@@ -723,6 +728,121 @@ router.post('/finance-invoice-reminders', requireEdgeSecret, async (req, res) =>
     res.json({ success: true, data: result });
   } catch (err: any) {
     logger.error(`[cron] finance-invoice-reminders crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/cold-lead-risk-sweep
+ *
+ * Module 3 (cold-lead / ghosting prediction): recomputes ghost_risk_score /
+ * ghost_risk_reason on up to `limit` open leads per tick (across every org in
+ * the targeted project, like recompute-win-prob), so the dashboard can sort
+ * list views by "at risk of going cold" without an AI call per page view.
+ * Pure stats (see coldLeadRisk.service.ts) — no LLM cost. Idempotent and
+ * cheap to re-run; a tenant whose whole backlog doesn't fit in one `limit`
+ * just gets covered progressively across ticks since this always starts
+ * from the lowest lead id (no cursor persisted server-side). Schedule every
+ * few minutes. Also runs as an in-process tick (see server.ts). Body:
+ * { limit?: number (default 300, cap 1000), all_projects?, project? }.
+ */
+router.post('/cold-lead-risk-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { limit?: number; all_projects?: boolean; project?: string };
+    const limit = Math.min(1000, Math.max(1, Number(body.limit) || 300));
+    const out = await runForRequestedProjects(body, () => recomputeGhostRiskBatch({ limit }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] cold-lead-risk-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/pipeline-anomaly-sweep
+ *
+ * Module 7 (pipeline anomaly detection): re-runs the three pure-stats checks
+ * (lead_volume_drop, win_rate_drop, stage_bottleneck — see
+ * pipelineAnomaly.service.ts) project-wide and persists/refreshes
+ * crm_pipeline_anomalies rows. No LLM cost. Idempotent — a tick that finds
+ * the same condition still true just refreshes the existing unacknowledged
+ * row's timestamp rather than duplicating it. Schedule every 15-30 minutes;
+ * also runs as an in-process tick (see server.ts). Body: { all_projects?,
+ * project? } — no `limit`, every check is already bounded internally.
+ */
+router.post('/pipeline-anomaly-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string };
+    const out = await runForRequestedProjects(body, () => runPipelineAnomalySweep());
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] pipeline-anomaly-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/outreach-sequence-sweep
+ *
+ * Module 8 (AI-drafted outreach sequences): sends every due step
+ * (runDueSteps — see outreachSequence.service.ts) on an active sequence —
+ * an email via sendEmail(), or a crm_activities task for the rep. No LLM
+ * cost (the sequence was drafted once, at creation time). Schedule every
+ * 5-15 minutes; also runs as an in-process tick (see server.ts). Body:
+ * { all_projects?, project?, limit? }.
+ */
+router.post('/outreach-sequence-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string; limit?: number };
+    const out = await runForRequestedProjects(body, () => runDueSteps({ limit: body.limit }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] outreach-sequence-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/voice-of-customer-sweep
+ *
+ * Module 9 (voice-of-customer trend mining): re-mines recent lead/activity
+ * text project-wide, one LLM call per (org, client) pair with enough
+ * recent text (see voiceOfCustomer.service.ts), and inserts a fresh
+ * crm_voc_themes snapshot for any pair that produced themes. Read-only
+ * insights, no acknowledge/resolve. Schedule every few hours -- this is a
+ * 14-day-rolling-window insight, not time-sensitive like the outreach
+ * sweep. Body: { all_projects?, project?, windowDays? }.
+ */
+router.post('/voice-of-customer-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string; windowDays?: number };
+    const out = await runForRequestedProjects(body, () => runVoiceOfCustomerSweep({ windowDays: body.windowDays }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] voice-of-customer-sweep crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/lead-prequal-abandon-sweep
+ *
+ * Module 2 (conversational pre-qualification bot): marks WhatsApp pre-qual
+ * sessions 'abandoned' once nothing has been heard from the lead for 48h, so
+ * a lead who stops replying doesn't block a fresh conversation being started
+ * later (at most one ACTIVE session per lead) or sit on the dashboard as
+ * "in progress" forever. See leadPrequal.service.ts. Also runs as an
+ * in-process tick (see server.ts). Body: { limit?: number (default 300, cap
+ * 1000), all_projects?, project? }.
+ */
+router.post('/lead-prequal-abandon-sweep', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { limit?: number; all_projects?: boolean; project?: string };
+    const limit = Math.min(1000, Math.max(1, Number(body.limit) || 300));
+    const out = await runForRequestedProjects(body, () => sweepAbandonedPrequalSessions({ limit }));
+    res.json({ success: true, data: out });
+  } catch (err: any) {
+    logger.error(`[cron] lead-prequal-abandon-sweep crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
