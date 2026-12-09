@@ -15,6 +15,7 @@ import { rotateDeviceSession, buildDeviceLabel } from '../lib/deviceSession';
 import { checkClientAccess } from '../lib/clientAccess';
 import * as passwordReset from '../services/auth/passwordReset.service';
 import { SSO_PROVIDERS, isSsoProvider, isSsoProjectAllowed, isSsoProviderEnabled, buildSsoAuthorizeUrl } from '../lib/sso';
+import { normalizeLoginIdentifier } from '../utils/loginIdentifier';
 
 // GET /api/v1/auth/project-for-email?email=...
 // Pre-login lookup so the web dashboard (single URL, multiple Supabase
@@ -28,8 +29,11 @@ export const projectForEmail = asyncHandler<Request>(async (req, res) => {
 });
 
 const loginSchema = z.object({
-  // Accept either email or mobile number (or mobile@kinematic.app constructed by app)
-  email: z.string().min(6),
+  // Accept either email or mobile number (or mobile@kinematic.app constructed by app).
+  // Normalised first: a phone keyboard slips a space after the full stop
+  // ("name@gmail. com") or on either end, and GoTrue then answers "Invalid
+  // login credentials", which reads to the rep as a wrong password.
+  email: z.string().min(6).transform(normalizeLoginIdentifier),
   password: z.string().min(6),
   fcm_token: z.string().optional(),
   device_id: z.string().optional(),
@@ -552,7 +556,9 @@ export const login = asyncHandler<Request>(async (req, res) => {
 // delivers a branded email via the existing sendEmail() pipeline.
 // Reps see "If this email is on file, a reset link is on its way."
 // regardless of result, so an attacker can't walk a wordlist.
-const forgotPasswordSchema = z.object({ email: z.string().min(6) });
+// Same keyboard-space normalisation as login: a reset mail must not be lost
+// because the address arrived as "name@gmail. com".
+const forgotPasswordSchema = z.object({ email: z.string().min(6).transform(normalizeLoginIdentifier) });
 export const forgotPassword = asyncHandler<Request>(async (req, res) => {
   const body = forgotPasswordSchema.safeParse(req.body);
   if (!body.success) return badRequest(res, 'Email is required');
