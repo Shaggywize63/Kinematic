@@ -8,6 +8,7 @@ import { DEMO_ORG_ID, isDemo, getMockAttendanceToday, getMockAttendanceHistory }
 import { getPagination } from '../utils/pagination';
 import { shapeAttendanceHistory } from '../lib/attendanceHistory';
 import { logger } from '../lib/logger';
+import { getTravelRemarks } from '../services/travelRemark.service';
 import { fieldForceScopeIds } from '../services/supervisor-scope.service';
 import { SUPERVISOR_OR_ABOVE_ROLES } from '../middleware/auth';
 import {
@@ -1195,6 +1196,10 @@ export const getDailyReport = asyncHandler<AuthRequest>(async (req, res) => {
   } catch (e) {
     logger.warn(`[daily-report] place-name resolution skipped for user=${targetId}: ${(e as Error)?.message || e}`);
   }
+
+  // The rep's own words for the day: their "daily travel remark" form, read beside the
+  // GPS timeline. Never throws — a missing remark leaves the array empty.
+  report.remarks = await getTravelRemarks(targetId, date, info?.client_id ?? user.client_id ?? null);
 
   ok(res, report);
 });

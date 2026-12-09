@@ -23,6 +23,7 @@ import {
   type DayTravel, type DayTravelComputation, type PathPing, type TravelAttendanceRow, type TravelFetchers, type TravelLeg,
 } from './travel.service';
 import type { Halt } from './haltDetection';
+import type { TravelRemark } from './travelRemark.service';
 
 /** Most points `route.points` carries. */
 export const ROUTE_MAX_POINTS = 600;
@@ -74,6 +75,13 @@ export interface DailyReport {
   halts: Halt[];
   route: { points: RoutePoint[]; thinned: boolean };
   summary: { visits: number; visit_minutes: number; halts: number; halt_minutes: number; total_km: number };
+  /**
+   * The rep's own written account of the day — their "daily travel remark" form
+   * submissions, attached by the controller (see travelRemark.service). Always an
+   * array: empty when the client has no remark form or the rep filed none, so the
+   * dashboard/app can render it without a presence check.
+   */
+  remarks: TravelRemark[];
 }
 
 export interface TeamReportRow {
@@ -178,6 +186,8 @@ export function buildDailyReport(input: BuildDailyReportInput): DailyReport {
       halt_minutes: sum(travel.halts.map((h) => h.minutes)),
       total_km: travel.total_km,
     },
+    // Filled in by the controller after the pure build — this stays a DB-free function.
+    remarks: [],
   };
 }
 

@@ -117,10 +117,19 @@ describe('GET /attendance/daily-report', () => {
       visits: [], halts: [],
       route: { points: [], thinned: false },
       summary: { visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0, total_km: 0 },
+      // A day with no shift can still carry the rep's travel remark (they can file it
+      // without checking in), so the key is always present — empty when none was filed.
+      remarks: [],
     });
     expect(chainsOn('attendance')[0].eqs).toMatchObject({ user_id: REP, date: istDateOf(Date.now()) });
     expect(chainsOn('work_activity')).toHaveLength(0);
-    expect(chainsOn('form_submissions')).toHaveLength(0);
+    // No visit scan for a day with no shift — the one form_submissions read is the
+    // travel-remark lookup, which runs whatever the attendance row says because a rep
+    // can file the remark without checking in.
+    const subs = chainsOn('form_submissions');
+    expect(subs).toHaveLength(1);
+    expect(subs[0].ops.find((o: any) => o.method === 'select')?.args[0])
+      .toBe('id, template_id, ref_no, submitted_at, builder_forms:template_id(title)');
   });
 
   it('returns the contract shape for a real day: shift, transport, travel, visits, halts, route, summary', async () => {
@@ -128,7 +137,7 @@ describe('GET /attendance/daily-report', () => {
     const res = await request(app).get(`/attendance/daily-report?date=${DATE}`);
     expect(res.status).toBe(200);
     const d = res.body.data;
-    expect(Object.keys(d)).toEqual(['date', 'user', 'shift', 'transport', 'travel', 'visits', 'halts', 'route', 'summary']);
+    expect(Object.keys(d)).toEqual(['date', 'user', 'shift', 'transport', 'travel', 'visits', 'halts', 'route', 'summary', 'remarks']);
     expect(d.date).toBe(DATE);
     expect(d.user).toEqual({ id: REP, name: 'Asha', employee_id: 'EF-001', role: 'field_executive' });
     expect(d.shift).toEqual({ attendance_id: 'att-1', checkin_at: ist('09:30'), checkout_at: ist('18:00'), total_hours: 8.5, in_progress: false });

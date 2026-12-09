@@ -19,6 +19,9 @@ router.post('/scan-card',                    ctrl.scanBusinessCard);
 // Submissions
 router.post('/submit',                       ctrl.submitForm);
 router.get('/submissions',                   ctrl.getMySubmissions);
+// The rep's own submissions folded by form — the apps' "My Reports" categories.
+// MUST stay above '/submissions/:id' or the literal path is swallowed by the param.
+router.get('/submissions/groups',            ctrl.getMySubmissionGroups);
 router.get('/submissions/:id',               ctrl.getSubmission);
 // Self-contained, downloadable export of one submission (owner or tenant admin).
 router.get('/submissions/:id/export',        ctrl.exportSubmission);
