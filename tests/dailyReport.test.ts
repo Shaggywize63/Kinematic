@@ -139,6 +139,9 @@ describe('an empty day', () => {
       halts: [],
       route: { points: [], thinned: false },
       summary: { visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0, total_km: 0 },
+      // The pure builder never reads the database, so the rep's remarks start empty;
+      // the controller attaches them (travelRemark.service) after this returns.
+      remarks: [],
     });
     expect(f.visits).not.toHaveBeenCalled();
     expect(f.trail).not.toHaveBeenCalled();
@@ -152,6 +155,7 @@ describe('an empty day', () => {
       travel: { total_km: 0, method: 'none', legs: [] },
       visits: [], halts: [], route: { points: [], thinned: false },
       summary: { visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0, total_km: 0 },
+      remarks: [],
     });
   });
 
