@@ -687,9 +687,82 @@ export const getMySubmissions = asyncHandler<AuthRequest>(async (req, res) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, buildPaginatedResult(getMockSubmissions(new Date().toISOString().split('T')[0]).data, 5, 1, 20));
   const { page, limit, from, to } = getPagination(req.query.page as any, req.query.limit as any);
-  const { data, error, count } = await supabaseAdmin.from('form_submissions').select('*, builder_forms:template_id(title)', { count: 'exact' }).eq('user_id', user.id).order('submitted_at', { ascending: false }).range(from, to);
+  // Optional single-form filter, so the apps can show one form's reports on their own
+  // (the "My Reports" surface is grouped by form — see getMySubmissionGroups).
+  const templateId = (req.query.template_id as string | undefined)?.trim();
+  if (templateId && !isUUID(templateId)) return badRequest(res, 'Invalid template_id');
+  let q = supabaseAdmin.from('form_submissions').select('*, builder_forms:template_id(title)', { count: 'exact' }).eq('user_id', user.id);
+  if (templateId) q = q.eq('template_id', templateId);
+  const { data, error, count } = await q.order('submitted_at', { ascending: false }).range(from, to);
   if (error) return badRequest(res, error.message);
   return ok(res, buildPaginatedResult(data || [], count || 0, page, limit));
+});
+
+/**
+ * GET /api/v1/forms/submissions/groups
+ *
+ * The rep's own submissions FOLDED BY FORM — what the apps' "My Reports" opens on, so a
+ * rep with five different forms sees five categories instead of one undifferentiated
+ * stream. Each row is `{ template_id, title, count, last_submitted_at }`, newest form
+ * first; drilling in is `GET /submissions?template_id=…`.
+ *
+ * Counted here rather than in SQL because PostgREST has no GROUP BY: we read just the
+ * three columns the fold needs (not the whole rows) and tally in memory, capped so a
+ * very long history can never become an unbounded read. `has_more` says the cap was hit,
+ * which the apps show as an approximate count rather than silently under-reporting.
+ */
+const GROUPS_SCAN_CAP = 5000;
+
+export const getMySubmissionGroups = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  if (isDemo(user)) {
+    const mock = getMockSubmissions(new Date().toISOString().split('T')[0]).data as any[];
+    const byId = new Map<string, { template_id: string; title: string | null; count: number; last_submitted_at: string | null }>();
+    for (const m of mock) {
+      const id = m.template_id ?? 'demo';
+      const row = byId.get(id) ?? { template_id: id, title: m.builder_forms?.title ?? m.form_title ?? null, count: 0, last_submitted_at: null };
+      row.count += 1;
+      if (!row.last_submitted_at || (m.submitted_at && m.submitted_at > row.last_submitted_at)) row.last_submitted_at = m.submitted_at ?? null;
+      byId.set(id, row);
+    }
+    return ok(res, { data: [...byId.values()], total: mock.length, has_more: false });
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('form_submissions')
+    .select('template_id, submitted_at, builder_forms:template_id(title)')
+    .eq('user_id', user.id)
+    .order('submitted_at', { ascending: false })
+    .range(0, GROUPS_SCAN_CAP - 1);
+  if (error) return badRequest(res, error.message);
+
+  const rows = (data || []) as Array<{ template_id: string | null; submitted_at: string | null; builder_forms?: { title?: string | null } | null }>;
+  const byForm = new Map<string, { template_id: string | null; title: string | null; count: number; last_submitted_at: string | null }>();
+  for (const r of rows) {
+    const key = r.template_id ?? '';
+    const existing = byForm.get(key);
+    if (existing) {
+      existing.count += 1;
+      // Rows arrive newest-first, so the first one seen already holds the latest date;
+      // compare anyway so a null submitted_at in the lead row cannot blank the group.
+      if (!existing.last_submitted_at && r.submitted_at) existing.last_submitted_at = r.submitted_at;
+      if (!existing.title && r.builder_forms?.title) existing.title = r.builder_forms.title;
+    } else {
+      byForm.set(key, {
+        template_id: r.template_id ?? null,
+        title: r.builder_forms?.title ?? null,
+        count: 1,
+        last_submitted_at: r.submitted_at ?? null,
+      });
+    }
+  }
+
+  const groups = [...byForm.values()].sort((a, b) => (b.last_submitted_at || '').localeCompare(a.last_submitted_at || ''));
+  return ok(res, {
+    data: groups,
+    total: rows.length,
+    has_more: rows.length >= GROUPS_SCAN_CAP,
+  });
 });
 
 export const getSubmission = asyncHandler<AuthRequest>(async (req, res) => {

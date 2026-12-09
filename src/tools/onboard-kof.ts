@@ -66,22 +66,34 @@ if (MODE === 'commit' && !TEMP_PASSWORD) {
 const ADMIN_MODULES = [
   'dashboard', 'attendance', 'analytics', 'ffm_analytics', 'ffm_reports', 'live_tracking',
   'activities', 'form_builder', 'orders', 'work_activities', 'activity_feed', 'users',
+  'route_plan', 'route_deviation', 'visit_logs',
 ];
 // Executive-EDP: reads everything, writes the operational + master-data modules.
 const EDP_EXEC_WRITE = [
   'dashboard', 'attendance', 'activities', 'form_builder', 'orders', 'work_activities',
-  'activity_feed', 'users',
+  'activity_feed', 'users', 'route_plan', 'visit_logs',
 ];
 // Dy Manager Marketing: full marketing reach, but not user administration.
 const MKTG_MANAGER_WRITE = ADMIN_MODULES.filter((m) => m !== 'users');
 // Marketing Officer / Senior MO: their own team's field work + reporting.
 const OFFICER_READ = [
   'dashboard', 'attendance', 'analytics', 'ffm_analytics', 'ffm_reports', 'live_tracking',
-  'activities', 'orders', 'work_activities', 'activity_feed',
+  'activities', 'orders', 'work_activities', 'activity_feed', 'route_plan', 'route_deviation', 'visit_logs',
 ];
-const OFFICER_WRITE = ['dashboard', 'attendance', 'activities', 'orders', 'work_activities', 'activity_feed'];
+const OFFICER_WRITE = ['dashboard', 'attendance', 'activities', 'orders', 'work_activities', 'activity_feed', 'route_plan', 'visit_logs'];
 // ISR / Salesman: field execution only.
-const FIELD_MODULES = ['dashboard', 'attendance', 'activities', 'orders', 'work_activities', 'activity_feed'];
+const FIELD_MODULES = ['dashboard', 'attendance', 'activities', 'orders', 'work_activities', 'activity_feed', 'route_plan', 'visit_logs'];
+
+// Granted on top of the 12 the client was created with: the off-route alert
+// (`routeDeviation.service` only notifies a manager for a client that HOLDS this
+// module) and the visit log the beat's progress is read from.
+//
+// The beat plan itself is NOT here: in the module catalogue the Route Plan module's
+// id is `orders` — which KOF already holds — and `route_plan` is the app-LAYOUT /
+// bottom-bar item id (see lib/appItems.ts), not a module. It stays in the
+// permission arrays above for that reason, and must never be sent to
+// `client_modules`, where there is no such row to grant.
+const EXTRA_MODULES = ['route_deviation', 'visit_logs'];
 
 // ── KOF territory (cities = FFM areas). `area` strings in the roster map here ─
 const CITIES: Array<{ name: string; state: string }> = [
@@ -132,50 +144,58 @@ const ACTIVITIES: ActivitySpec[] = [
   { key: 'membership',   name: 'Nominal Membership Enrolment', type: 'OTHER', icon: '📝', color: '#db2777', note: 'Nominal member enrolment — form: Membership Application' },
   { key: 'evaluation',   name: 'Customer Evaluation',        type: 'SURVEY', icon: '⭐', color: '#ea580c', note: 'Credit-worthiness evaluation — form: Customer Evaluation Form' },
   { key: 'market_survey', name: 'Market Survey',             type: 'SURVEY', icon: '📋', color: '#0f766e', note: 'Competitor price / stock / market feedback' },
+  { key: 'receipt',      name: 'Payment Receipt',            type: 'OTHER',  icon: '🧾', color: '#15803d', note: 'Sales Collection Advice — form: KOF Sales Collection Advice' },
+  { key: 'travel_remark', name: 'Daily Travel Remark',       type: 'OTHER',  icon: '🛣️', color: '#b45309', note: "The day's journey and remarks — form: Daily Travel Remark" },
 ];
 
 // Which activities each designation gets (activity_users). Every seat gets at
 // least one, so no user opens the app with an empty activity list.
 const ACTIVITY_BY_DESIGNATION: Record<string, string[]> = {
   md:       ['evaluation', 'membership'],
-  agm:      ['dealer_visit', 'order', 'collection', 'party_data', 'membership', 'evaluation', 'market_survey'],
+  agm:      ['dealer_visit', 'order', 'collection', 'receipt', 'party_data', 'membership', 'evaluation', 'market_survey', 'travel_remark'],
   dm_edp:   ['party_data', 'membership', 'evaluation'],
   exec_edp: ['party_data', 'membership'],
-  dm_mktg:  ['dealer_visit', 'order', 'collection', 'party_data', 'membership', 'evaluation', 'market_survey'],
-  smo:      ['dealer_visit', 'order', 'collection', 'party_data', 'membership', 'evaluation', 'market_survey'],
-  mo:       ['dealer_visit', 'order', 'collection', 'party_data', 'membership', 'evaluation', 'market_survey'],
-  isr:      ['dealer_visit', 'order', 'collection', 'party_data', 'market_survey'],
+  dm_mktg:  ['dealer_visit', 'order', 'collection', 'receipt', 'party_data', 'membership', 'evaluation', 'market_survey', 'travel_remark'],
+  smo:      ['dealer_visit', 'order', 'collection', 'receipt', 'party_data', 'membership', 'evaluation', 'market_survey', 'travel_remark'],
+  mo:       ['dealer_visit', 'order', 'collection', 'receipt', 'party_data', 'membership', 'evaluation', 'market_survey', 'travel_remark'],
+  isr:      ['dealer_visit', 'order', 'collection', 'receipt', 'party_data', 'market_survey', 'travel_remark'],
 };
 
 // ── Roster (User_Details.xlsx, 8 Dec 2026) ──────────────────────────────────
 // `cities[0]` becomes users.city; every entry becomes a user_city_assignment.
 // Head-office seats carry no mobile in the sheet (the column held their email).
 type Seat = {
-  name: string; email: string; mobile: string | null; desig: string; area: string; cities: string[]; note?: string;
+  name: string; email: string; mobile: string | null; desig: string; area: string; cities: string[];
+  // Email of the seat this one reports to — persisted as users.supervisor_id.
+  // Field-force surfaces (route plans, live tracking, the travel report) and
+  // the route-deviation alert resolve a manager through this chain, not the
+  // designation tree, so it is wired explicitly. An area with no Marketing
+  // Officer of its own reports to the Deputy Manager - Marketing.
+  reportsTo?: string | null; note?: string;
 };
 const ROSTER: Seat[] = [
   // Head office
-  { name: 'G C Reddy',          email: 'md@kof.coop',          mobile: null, desig: 'md',       area: 'Head office', cities: ['Bengaluru'] },
-  { name: 'Murugesh Patil',     email: 'ampatil@kof.coop',     mobile: null, desig: 'agm',      area: 'Head office', cities: ['Bengaluru'], note: 'already exists as the client login — row kept, designation + city added' },
-  { name: 'C P Suresh',         email: 'edp@kof.coop',         mobile: null, desig: 'dm_edp',   area: 'Head office', cities: ['Bengaluru'] },
-  { name: 'Lingappa M Purad',   email: 'lingappamp@kof.coop',  mobile: null, desig: 'dm_mktg',  area: 'Head office', cities: ALL_CITY_NAMES, note: 'Dy Manager Marketing, Area 4 & 5 — scoped to the whole territory' },
-  { name: 'Bannappagouda',      email: 'mail@kof.coop',        mobile: null, desig: 'exec_edp', area: 'Head office', cities: ['Bengaluru'] },
+  { name: 'G C Reddy',          email: 'md@kof.coop',          mobile: null, desig: 'md',       area: 'Head office', cities: ['Bengaluru'], reportsTo: null },
+  { name: 'Murugesh Patil',     email: 'ampatil@kof.coop',     mobile: null, desig: 'agm',      area: 'Head office', cities: ['Bengaluru'], reportsTo: 'md@kof.coop', note: 'already exists as the client login — row kept, designation + city added' },
+  { name: 'C P Suresh',         email: 'edp@kof.coop',         mobile: null, desig: 'dm_edp',   area: 'Head office', cities: ['Bengaluru'], reportsTo: 'ampatil@kof.coop' },
+  { name: 'Lingappa M Purad',   email: 'lingappamp@kof.coop',  mobile: null, desig: 'dm_mktg',  area: 'Head office', cities: ALL_CITY_NAMES, reportsTo: 'edp@kof.coop', note: 'Dy Manager Marketing, Area 4 & 5 — scoped to the whole territory' },
+  { name: 'Bannappagouda',      email: 'mail@kof.coop',        mobile: null, desig: 'exec_edp', area: 'Head office', cities: ['Bengaluru'], reportsTo: 'edp@kof.coop' },
   // Field
-  { name: 'Uday Kiran',         email: 'uk661202@gmail.com',             mobile: '9164550841', desig: 'isr', area: 'Ramanagara',            cities: ['Ramanagara'] },
-  { name: 'Javaraiah',          email: 'javarappajavarappa70@gmail.com', mobile: '9591812067', desig: 'isr', area: 'Mandya',                cities: ['Mandya'] },
-  { name: 'Umesh',              email: 'umeshcsafal1972@gmail.com',      mobile: '9591812068', desig: 'isr', area: 'Mandya',                cities: ['Mandya'] },
-  { name: 'Harsh Kalavagol',    email: 'harsh.asstprof@gmail.com',       mobile: '8217816853', desig: 'mo',  area: 'Mysore',                cities: ['Mysore'] },
-  { name: 'Neelakanteshwara',   email: 'neelthushara13@gmail.com',       mobile: '9591812091', desig: 'isr', area: 'Mysore',                cities: ['Mysore'] },
-  { name: 'Chinnaswamy',        email: 'chinnaswamy2019@gmail.com',      mobile: '9591812086', desig: 'isr', area: 'Mysore',                cities: ['Mysore'] },
-  { name: 'Mahesh',             email: 'mahesham99286@gmail.com',        mobile: '9902968053', desig: 'isr', area: 'Mysore',                cities: ['Mysore'] },
-  { name: 'Shivakumar',         email: 'shivakumarmshivu5045@gmail.com', mobile: '9902400911', desig: 'isr', area: 'Chamarajanagara',       cities: ['Chamarajanagara'] },
-  { name: 'Abhishek Shetty',    email: 'abhishekthewarrior15@gmail.com', mobile: '7337669882', desig: 'isr', area: 'Chamarajanagara',       cities: ['Chamarajanagara'] },
-  { name: 'Sharath Kumar B S',  email: 'sharathkumarbskof@gmail.com',    mobile: '9611033146', desig: 'mo',  area: 'Coorg & Mysore-2',      cities: ['Kodagu', 'Mysore'] },
-  { name: 'Suman Prasad M',     email: 'sumankof@gamil.com',             mobile: '9449266366', desig: 'isr', area: 'Coorg & Mysore-2',      cities: ['Kodagu', 'Mysore'], note: 'email domain reads "gamil.com" in the sheet — likely a typo for gmail.com' },
-  { name: 'M V Chandrashekar',  email: 'mvchandru@gmail.com',            mobile: '9591812024', desig: 'smo', area: 'Chikkamagaluru',        cities: ['Chikkamagaluru'] },
-  { name: 'A N Basavaraju',     email: 'basavarajuan71@gmail.com',       mobile: '9591812027', desig: 'smo', area: 'Hassan',                cities: ['Hassan'] },
-  { name: 'Somanagouda Hallyal', email: 'somanagouda.hallyal@gmail.com', mobile: '9019916445', desig: 'mo',  area: 'Shimoga & North Canara', cities: ['Shimoga', 'Uttara Kannada'] },
-  { name: 'Prashant B',         email: '1982prashi@gmail.com',           mobile: '7975295828', desig: 'isr', area: 'Bhadravathi',           cities: ['Bhadravathi'] },
+  { name: 'Uday Kiran',         email: 'uk661202@gmail.com',             mobile: '9164550841', desig: 'isr', area: 'Ramanagara',            cities: ['Ramanagara'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Javaraiah',          email: 'javarappajavarappa70@gmail.com', mobile: '9591812067', desig: 'isr', area: 'Mandya',                cities: ['Mandya'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Umesh',              email: 'umeshcsafal1972@gmail.com',      mobile: '9591812068', desig: 'isr', area: 'Mandya',                cities: ['Mandya'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Harsh Kalavagol',    email: 'harsh.asstprof@gmail.com',       mobile: '8217816853', desig: 'mo',  area: 'Mysore',                cities: ['Mysore'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Neelakanteshwara',   email: 'neelthushara13@gmail.com',       mobile: '9591812091', desig: 'isr', area: 'Mysore',                cities: ['Mysore'], reportsTo: 'harsh.asstprof@gmail.com' },
+  { name: 'Chinnaswamy',        email: 'chinnaswamy2019@gmail.com',      mobile: '9591812086', desig: 'isr', area: 'Mysore',                cities: ['Mysore'], reportsTo: 'harsh.asstprof@gmail.com' },
+  { name: 'Mahesh',             email: 'mahesham99286@gmail.com',        mobile: '9902968053', desig: 'isr', area: 'Mysore',                cities: ['Mysore'], reportsTo: 'harsh.asstprof@gmail.com' },
+  { name: 'Shivakumar',         email: 'shivakumarmshivu5045@gmail.com', mobile: '9902400911', desig: 'isr', area: 'Chamarajanagara',       cities: ['Chamarajanagara'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Abhishek Shetty',    email: 'abhishekthewarrior15@gmail.com', mobile: '7337669882', desig: 'isr', area: 'Chamarajanagara',       cities: ['Chamarajanagara'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Sharath Kumar B S',  email: 'sharathkumarbskof@gmail.com',    mobile: '9611033146', desig: 'mo',  area: 'Coorg & Mysore-2',      cities: ['Kodagu', 'Mysore'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Suman Prasad M',     email: 'sumankof@gamil.com',             mobile: '9449266366', desig: 'isr', area: 'Coorg & Mysore-2',      cities: ['Kodagu', 'Mysore'], reportsTo: 'sharathkumarbskof@gmail.com', note: 'email domain reads "gamil.com" in the sheet — likely a typo for gmail.com' },
+  { name: 'M V Chandrashekar',  email: 'mvchandru@gmail.com',            mobile: '9591812024', desig: 'smo', area: 'Chikkamagaluru',        cities: ['Chikkamagaluru'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'A N Basavaraju',     email: 'basavarajuan71@gmail.com',       mobile: '9591812027', desig: 'smo', area: 'Hassan',                cities: ['Hassan'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Somanagouda Hallyal', email: 'somanagouda.hallyal@gmail.com', mobile: '9019916445', desig: 'mo',  area: 'Shimoga & North Canara', cities: ['Shimoga', 'Uttara Kannada'], reportsTo: 'lingappamp@kof.coop' },
+  { name: 'Prashant B',         email: '1982prashi@gmail.com',           mobile: '7975295828', desig: 'isr', area: 'Bhadravathi',           cities: ['Bhadravathi'], reportsTo: 'somanagouda.hallyal@gmail.com' },
 ];
 
 function log(...a: unknown[]) { console.log('[kof]', ...a); }
@@ -276,7 +296,8 @@ async function ensureUsers(
   desigByKey: Map<string, string>,
   cityByName: Map<string, string>,
   activityByKey: Map<string, string>,
-) {
+): Promise<Map<string, string>> {
+  const uidByEmail = new Map<string, string>();
   let created = 0; let updated = 0; let cityRows = 0; const mapRows: any[] = [];
   for (const s of ROSTER) {
     const desigId = desigByKey.get(s.desig);
@@ -284,9 +305,18 @@ async function ensureUsers(
     const desigName = DESIGNATIONS.find((d) => d.key === s.desig)!.name;
     const dup = (await db.from('users').select('id,name,role').eq('org_id', ORG_ID).eq('email', s.email).maybeSingle()).data as any;
     log(`   · ${dup ? 'update' : 'create'} ${s.name} <${s.email}> · ${desigName} · ${s.area}${s.note ? ` — ${s.note}` : ''}`);
-    if (dry) { dup ? updated++ : created++; cityRows += s.cities.length; continue; }
+    if (dry) {
+      dup ? updated++ : created++;
+      cityRows += s.cities.length;
+      // Record the uid of a seat that already exists, so the dry run can actually CHECK the
+      // reporting line (step 5) instead of reporting every manager as "not found". A seat
+      // that does not exist yet has no uid to record — its manager resolves on the commit run.
+      if (dup?.id) uidByEmail.set(s.email.toLowerCase(), dup.id);
+      continue;
+    }
 
     const uid = dup?.id || await ensureLogin(s.email, s.name);
+    uidByEmail.set(s.email.toLowerCase(), uid);
     if (dup) updated++; else created++;
     const row: any = {
       id: uid, org_id: ORG_ID, client_id: CLIENT_ID, name: s.name, email: s.email,
@@ -323,13 +353,59 @@ async function ensureUsers(
     ? ROSTER.reduce((n, s) => n + (ACTIVITY_BY_DESIGNATION[s.desig] || []).length, 0)
     : mapRows.length;
   log(`users: ${created} created, ${updated} updated · city assignments=${cityRows} · activity assignments=${plannedMaps}`);
+  return uidByEmail;
+}
+
+/**
+ * users.supervisor_id, from the roster's `reportsTo`. A second pass, because a
+ * manager's row may be created after one of their reports. Field-force surfaces
+ * (route plans, live tracking, the Daily Travel Report) and the route-deviation
+ * alert walk THIS chain, not the designation tree — the alert notifies the
+ * off-route rep's supervisor_id, so without it nobody is told.
+ */
+async function ensureSupervisors(uidByEmail: Map<string, string>) {
+  let set = 0; let missing = 0;
+  for (const s of ROSTER) {
+    const self = uidByEmail.get(s.email.toLowerCase());
+    const mgrEmail = s.reportsTo ? s.reportsTo.toLowerCase() : null;
+    const mgr = mgrEmail ? uidByEmail.get(mgrEmail) : null;
+    if (mgrEmail && !mgr) { log(`   ! ${s.email}: manager ${mgrEmail} not found — supervisor left unset`); missing++; continue; }
+    log(`   · ${s.name} → ${s.reportsTo || '(top of the tree)'}`);
+    if (dry || !self) { set++; continue; }
+    const { error } = await db.from('users').update({ supervisor_id: mgr ?? null }).eq('id', self);
+    if (error) throw new Error(`users.supervisor_id ${s.email}: ${error.message}`);
+    set++;
+  }
+  log(`supervisors: ${set} set${missing ? `, ${missing} unresolved` : ''}`);
+}
+
+/**
+ * Grant the modules KOF needs beyond the 12 it was created with. Route plan +
+ * route deviation back the beat plan and its off-route alert; visit_logs is
+ * what the plan's visits are read from.
+ */
+async function ensureModules() {
+  const catalog = ((await db.from('modules').select('id').limit(1000)).data || []).map((m: any) => m.id);
+  const have = ((await db.from('client_modules').select('module_id,enabled').eq('client_id', CLIENT_ID)).data || [])
+    .filter((m: any) => m.enabled).map((m: any) => m.module_id);
+  const missingFromCatalog = EXTRA_MODULES.filter((m) => !catalog.includes(m));
+  const toGrant = EXTRA_MODULES.filter((m) => catalog.includes(m) && !have.includes(m));
+  log(`modules: ${have.length} enabled, ${toGrant.length} to grant${toGrant.length ? ` (${toGrant.join(', ')})` : ''}`);
+  if (missingFromCatalog.length) log(`   ! not in the module catalogue, skipped: ${missingFromCatalog.join(', ')}`);
+  if (dry || !toGrant.length) return;
+  const { error } = await db.from('client_modules')
+    .upsert(toGrant.map((m) => ({ client_id: CLIENT_ID, module_id: m, enabled: true, source: 'manual' })), { onConflict: 'client_id,module_id' });
+  if (error) throw new Error(`client_modules: ${error.message}`);
 }
 
 // ── 5. hierarchy RBAC switch ────────────────────────────────────────────────
 async function ensureHierarchyFlag() {
   const cur = (await db.from('clients').select('settings').eq('id', CLIENT_ID).maybeSingle()).data as any;
-  const settings = { ...((cur?.settings) || {}), uses_hierarchy_rbac: true };
+  const settings = { ...((cur?.settings) || {}), uses_hierarchy_rbac: true, uses_supervisor_scope: true };
   log(`clients.settings.uses_hierarchy_rbac = true (was ${String(cur?.settings?.uses_hierarchy_rbac ?? 'unset')})`);
+  // Field-force surfaces scope by the supervisor chain rather than "every rep
+  // in the org", so a Marketing Officer sees their own ISRs and no one else's.
+  log(`clients.settings.uses_supervisor_scope = true (was ${String(cur?.settings?.uses_supervisor_scope ?? 'unset')})`);
   if (dry) return;
   const { error } = await db.from('clients').update({ settings }).eq('id', CLIENT_ID);
   if (error) throw new Error(`clients.settings: ${error.message}`);
@@ -345,8 +421,12 @@ async function commit() {
   log('3. activities');
   const activityByKey = await ensureActivities();
   log('4. users + city scope + activity assignment');
-  await ensureUsers(desigByKey, cityByName, activityByKey);
-  log('5. hierarchy RBAC');
+  const uidByEmail = await ensureUsers(desigByKey, cityByName, activityByKey);
+  log('5. reporting line (users.supervisor_id)');
+  await ensureSupervisors(uidByEmail);
+  log('6. module grants');
+  await ensureModules();
+  log('7. hierarchy RBAC');
   await ensureHierarchyFlag();
   log(`DONE (${dry ? 'DRY' : 'COMMIT'})`);
   if (!dry) log('Next: run seed-kof-forms.ts to add the three forms to Form Builder.');

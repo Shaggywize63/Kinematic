@@ -12,6 +12,14 @@
  *   3. "Customer Evaluation Form"       — Ref KOF:MKTG:ISO:CEF:2025-26: the
  *                                         four ISO criteria scored on their
  *                                         bands, plus credit limit and days.
+ *   4. "KOF Sales Collection Advice"    — the provisional receipt the marketing
+ *                                         department issues for a collection by
+ *                                         cash / cheque / DD / RTGS / NEFT /
+ *                                         mobile banking. One instrument per
+ *                                         submission (see the note on it).
+ *   5. "Daily Travel Remark"            — the rep's own account of the day's
+ *                                         journey; shown in the Daily Travel
+ *                                         Report beside the measured distance.
  *
  * Each form is linked to the activity `onboard-kof.ts` created for it, and is
  * stamped with KOF's client_id so only KOF dashboards and KOF mobile users see
@@ -61,6 +69,11 @@ const CONSTITUTION = ['Co-operative Society', 'Partnership Firm', 'Individual', 
 const ADDRESS_PROOF = ['Telephone bill (Landline)', 'Aadhaar Card', 'Ration Card', 'Passport'];
 const PHOTO_ID = ['Voters ID Card', 'Driving License', 'PAN Card', 'Passport', 'Aadhaar Card'];
 const FEE_MODE = ['Cash', 'Cheque', 'DD'];
+// Sales Collection Advice — every instrument the printed advice has a column for.
+const PAYMENT_MODE = ['Cash', 'Cheque', 'DD', 'RTGS', 'NEFT', 'Mobile Banking Transfer', 'UPI', 'Cash Deposit'];
+// Daily Travel Remark
+const TRAVEL_MODE = ['Two-wheeler', 'Car', 'Bus', 'Train', 'Auto / Taxi', 'Company vehicle', 'On foot', 'Other'];
+const TRAVEL_PURPOSE = ['Dealer / distributor visit', 'Payment collection', 'New party development', 'Market survey', 'Meeting / training', 'Delivery follow-up', 'Office work', 'Other'];
 const BUSINESS_TYPE = ['Distributor', 'Dealer', 'Wholesaler', 'Retailer', 'Institution', 'Government / Co-operative', 'Other'];
 // The four ISO evaluation bands exactly as the printed form scores them.
 const BANDS = ['Very Good (9-10)', 'Good (6-8)', 'Satisfactory (4-6)', 'Bad (below 3)'];
@@ -224,7 +237,86 @@ const EVALUATION: FormSpec = {
   ],
 };
 
-const FORMS: FormSpec[] = [PARTY_DATA, MEMBERSHIP, EVALUATION];
+// ── 4. Sales Collection Advice (payment receipt) ────────────────────────────
+// The printed advice is a table: one serial-numbered sheet can acknowledge
+// several instruments. A form-builder form has no repeating row, and one
+// instrument per submission reports far better (amount per party per invoice),
+// so a sheet with three cheques is three submissions carrying the same serial.
+const COLLECTION_ADVICE: FormSpec = {
+  title: 'KOF Sales Collection Advice',
+  description: 'Provisional acknowledgement for a collection by Cash / Cheque / DD / RTGS / NEFT / Mobile banking. One instrument per submission — repeat for each instrument on the same serial number.',
+  activity: 'Payment Receipt',
+  icon: '🧾', color: '#15803d',
+  page: 'Sales Collection Advice',
+  questions: [
+    { key: 'sec_advice', qtype: 'section_header', label: '1. Advice Details' },
+    { key: 'date', qtype: 'date', label: 'Date', required: true },
+    { key: 'serial_no', qtype: 'short_text', label: 'Serial Number (printed on the advice)', required: true },
+    { key: 'ref_no', qtype: 'short_text', label: 'Reference No. (KOF/MKTG./…)' },
+    { key: 'area', qtype: 'short_text', label: 'Area', required: true },
+    { key: 'place', qtype: 'short_text', label: 'Place' },
+
+    { key: 'sec_party', qtype: 'section_header', label: '2. Party' },
+    { key: 'party_name', qtype: 'short_text', label: 'Name of the Party', required: true },
+    { key: 'party_code', qtype: 'short_text', label: 'Party Code' },
+
+    { key: 'sec_collection', qtype: 'section_header', label: '3. Collection Details' },
+    { key: 'invoice_no', qtype: 'short_text', label: 'Invoice No.', required: true },
+    { key: 'mode', qtype: 'dropdown', label: 'Mode of payment', required: true, options: PAYMENT_MODE },
+    { key: 'instrument_no', qtype: 'short_text', label: 'Cheque No. / UTR No. / Reference No.', required: true },
+    { key: 'instrument_date', qtype: 'date', label: 'Date of the cheque / UTR' },
+    { key: 'bank_name', qtype: 'short_text', label: 'Name of the Bank' },
+    { key: 'amount', qtype: 'number', label: 'Amount (Rs.)', required: true },
+
+    { key: 'sec_ack', qtype: 'section_header', label: '4. Acknowledgement' },
+    { key: 'cheques_enclosed', qtype: 'number', label: 'Encl.: No. of cheques' },
+    { key: 'instrument_photo', qtype: 'image', label: 'Photo of the cheque / DD / payment reference', required: true },
+    { key: 'collected_by', qtype: 'short_text', label: 'Name & designation of the official collecting', required: true },
+    { key: 'party_signature', qtype: 'signature', label: 'Seal & signature of the party' },
+    { key: 'remarks', qtype: 'long_text', label: 'Remarks' },
+    { key: 'location', qtype: 'location', label: 'Collection location' },
+  ],
+};
+
+// ── 5. Daily Travel Remark ──────────────────────────────────────────────────
+// Filled once at the end of the day. Its submission is what the Daily Travel
+// Report shows beside the measured distance, so the rep's own account of the
+// day sits next to the GPS one.
+const TRAVEL_REMARK: FormSpec = {
+  title: 'Daily Travel Remark',
+  description: "The day's journey in the rep's own words — route, distance, purpose and remarks. One per working day.",
+  activity: 'Daily Travel Remark',
+  icon: '🛣️', color: '#b45309',
+  page: 'Daily Travel Remark',
+  questions: [
+    { key: 'sec_day', qtype: 'section_header', label: '1. The Day' },
+    { key: 'date', qtype: 'date', label: 'Date', required: true },
+    { key: 'area', qtype: 'short_text', label: 'Area / territory covered', required: true },
+    { key: 'mode', qtype: 'dropdown', label: 'Mode of travel', required: true, options: TRAVEL_MODE },
+
+    { key: 'sec_journey', qtype: 'section_header', label: '2. Journey' },
+    { key: 'from_place', qtype: 'short_text', label: 'Journey from', required: true },
+    { key: 'to_place', qtype: 'short_text', label: 'Journey to', required: true },
+    { key: 'places_covered', qtype: 'long_text', label: 'Places / parties covered', required: true },
+    { key: 'odo_start', qtype: 'number', label: 'Opening odometer (km)' },
+    { key: 'odo_end', qtype: 'number', label: 'Closing odometer (km)' },
+    { key: 'distance_km', qtype: 'number', label: 'Distance travelled (km)', required: true },
+
+    { key: 'sec_remarks', qtype: 'section_header', label: '3. Work & Remarks' },
+    { key: 'purpose', qtype: 'dropdown', label: 'Purpose of travel', required: true, options: TRAVEL_PURPOSE },
+    { key: 'work_done', qtype: 'long_text', label: 'Work done / remarks', required: true },
+    { key: 'deviation', qtype: 'yes_no', label: 'Any deviation from the planned route?', required: true },
+    { key: 'deviation_reason', qtype: 'long_text', label: 'Reason for the deviation', dep: 'deviation', depVal: 'Yes' },
+    { key: 'expense_amount', qtype: 'number', label: 'Travel expense claimed (Rs.)' },
+    { key: 'bill_photo', qtype: 'image', label: 'Ticket / bill photo' },
+
+    { key: 'sec_confirm', qtype: 'section_header', label: '4. Confirmation' },
+    { key: 'location', qtype: 'location', label: 'Location at the time of filing' },
+    { key: 'signature', qtype: 'signature', label: 'Signature' },
+  ],
+};
+
+const FORMS: FormSpec[] = [PARTY_DATA, MEMBERSHIP, EVALUATION, COLLECTION_ADVICE, TRAVEL_REMARK];
 
 function log(...a: unknown[]) { console.log('[kof-forms]', ...a); }
 
@@ -303,6 +395,36 @@ async function seed(spec: FormSpec) {
   if (eq) throw new Error(`builder_questions insert "${spec.title}": ${eq.message}`);
 }
 
+/**
+ * Point the Daily Travel Report at the travel-remark form.
+ *
+ * The report reads `clients.settings.travel_remark_form_ids` (travelRemark.service) to know
+ * which form holds the rep's own account of the day. The service also falls back to matching
+ * the form's title, so this is belt-and-braces — but a client that later renames the form
+ * keeps working because the id is pinned here. Idempotent: the id is merged into whatever
+ * the settings already hold, never replacing another flag.
+ */
+async function linkTravelRemarkForm(): Promise<void> {
+  const { data: form } = await db.from('builder_forms')
+    .select('id').eq('org_id', ORG_ID).eq('client_id', CLIENT_ID).eq('title', TRAVEL_REMARK.title).maybeSingle();
+  const formId = (form as any)?.id as string | undefined;
+  if (!formId) { log('travel-remark link: form not found — skipped.'); return; }
+
+  // Read settings fresh (never from a cache) because this merges into them.
+  const { data: client, error: er } = await db.from('clients').select('settings').eq('id', CLIENT_ID).maybeSingle();
+  if (er) throw new Error(`clients settings read: ${er.message}`);
+  const settings = ((client as any)?.settings as Record<string, unknown>) || {};
+  const current = Array.isArray(settings.travel_remark_form_ids)
+    ? (settings.travel_remark_form_ids as unknown[]).filter((x): x is string => typeof x === 'string')
+    : [];
+  if (current.includes(formId)) { log(`travel-remark link: already set (${formId}).`); return; }
+  const next = { ...settings, travel_remark_form_ids: [...new Set([...current, formId])] };
+  if (dry) { log(`travel-remark link: would set travel_remark_form_ids=[${next.travel_remark_form_ids}]`); return; }
+  const { error: eu } = await db.from('clients').update({ settings: next }).eq('id', CLIENT_ID);
+  if (eu) throw new Error(`clients settings update: ${eu.message}`);
+  log(`travel-remark link: travel_remark_form_ids=[${(next.travel_remark_form_ids as string[]).join(', ')}] — the Daily Travel Report will show it.`);
+}
+
 async function inspect() {
   const forms = (await db.from('builder_forms').select('id,title,status,activity_id')
     .eq('org_id', ORG_ID).eq('client_id', CLIENT_ID)).data || [];
@@ -326,6 +448,7 @@ async function inspect() {
   if (MODE === 'inspect') { await inspect(); process.exit(0); }
   log(`=== KOF forms seed (${dry ? 'DRY-RUN — NO WRITES' : 'COMMIT — WRITING'}) ===`);
   for (const spec of FORMS) await seed(spec);
+  await linkTravelRemarkForm();
   log(`DONE (${dry ? 'DRY' : 'COMMIT'})`);
   if (!dry && !PUBLISH) log('Forms are DRAFTS — review in Form Builder and publish, or re-run with --publish.');
   process.exit(0);
