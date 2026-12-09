@@ -13,6 +13,7 @@ import { computeAttendanceFacts } from '../lib/attendanceFacts';
 import { clientHasFlag } from '../lib/clientFlags';
 import { UNKNOWN_STORE_FALLBACK, buildFeedTitle, customerNamesBySubmission } from '../services/activityFeedTitle.service';
 import { DEMO_ORG_ID, isDemo, getMockSummary, getMockTrends, getMockFeed, getMockHeatmap, getMockLocations, getMockAttendanceToday, getMockCityPerformance, getMockOutletCoverage, getMockMobileHome, getMockBroadcasts, getMockLearningMaterials } from '../utils/demoData';
+import { buildCityResolver, groupAssignedCities } from '../services/analytics/cityAttribution';
 
 /* ─────────────────────────────────────────────────────────────
    HELPERS
@@ -1232,10 +1233,13 @@ export const getCityPerformance = asyncHandler(async (req: AuthRequest, res: Res
   if (isUUID(user.client_id)) zonesPerfQuery = zonesPerfQuery.eq('client_id', user.client_id);
   const { data: zones } = await zonesPerfQuery;
 
-  // Fetch executives per zone
-  let execsPerfQuery = supabaseAdmin.from('users').select('id, name, zone_id').eq('org_id', user.org_id).eq('role', 'executive').eq('is_active', true);
-  if (isUUID(user.client_id)) execsPerfQuery = execsPerfQuery.eq('client_id', user.client_id);
-  const { data: execs } = await execsPerfQuery;
+  // Every active user of this tenant, not only role='executive'. A tenant whose
+  // reps carry another legacy role (KOF's are 'sub_admin') matched nothing here,
+  // so no submission could be attributed and the whole table read "Unknown" --
+  // the same trap getUserPerformance below already works around.
+  let usersPerfQuery = supabaseAdmin.from('users').select('id, name, city, zone_id').eq('org_id', user.org_id).eq('is_active', true);
+  if (isUUID(user.client_id)) usersPerfQuery = usersPerfQuery.eq('client_id', user.client_id);
+  const { data: tenantUsers } = await usersPerfQuery;
 
   // Fetch attendance in range
   let attPerfQuery = supabaseAdmin.from('attendance').select('user_id, zone_id, date, total_hours, checkin_at').eq('org_id', user.org_id).gte('date', from).lte('date', to);
@@ -1247,8 +1251,34 @@ export const getCityPerformance = asyncHandler(async (req: AuthRequest, res: Res
   if (isUUID(user.client_id)) formsPerfQuery = formsPerfQuery.eq('client_id', user.client_id);
   const { data: forms } = await formsPerfQuery;
 
-  // Build exec→zone map
-  const execZoneMap = new Map((execs || []).map((e) => [e.id, e.zone_id]));
+  const zoneToCity = new Map<string, { city: string; lat: number | null; lng: number | null }>((zones || []).map((z: any) => [z.id, { city: z.city, lat: z.meeting_lat, lng: z.meeting_lng }]));
+
+  // A tenant that does not use zones at all (KOF has none) keeps the rep's city
+  // on the user row, and their full patch in user_city_assignments. Resolve ONE
+  // city per user so a check-in is never counted in two cities: the zone's city
+  // first (unchanged for zone-based tenants), then users.city, then a city
+  // assignment only when the rep has exactly one.
+  const userById = new Map((tenantUsers || []).map((u: any) => [u.id, u]));
+  const tenantUserIds = (tenantUsers || []).map((u: any) => u.id);
+  let assignedCities = new Map<string, string[]>();
+  if (tenantUserIds.length) {
+    const { data: ucas } = await supabaseAdmin
+      .from('user_city_assignments').select('user_id, city_id').in('user_id', tenantUserIds);
+    const cityIds = Array.from(new Set((ucas || []).map((r: any) => r.city_id).filter(Boolean)));
+    const { data: cityRows } = cityIds.length
+      ? await supabaseAdmin.from('cities').select('id, name').in('id', cityIds)
+      : { data: [] as any[] };
+    assignedCities = groupAssignedCities(
+      (ucas || []) as any[],
+      new Map((cityRows || []).map((c: any) => [c.id, c.name])),
+    );
+  }
+
+  const cityOfUser = buildCityResolver({
+    users: (tenantUsers || []) as any[],
+    zoneCity: new Map(Array.from(zoneToCity.entries()).map(([id, z]) => [id, z.city])),
+    assignedCities,
+  });
 
   // Aggregate by city
   const cityAgg = new Map<string, {
@@ -1257,12 +1287,11 @@ export const getCityPerformance = asyncHandler(async (req: AuthRequest, res: Res
     lat: number | null; lng: number | null;
   }>();
 
-  const zoneToCity = new Map<string, { city: string; lat: number | null; lng: number | null }>((zones || []).map((z: any) => [z.id, { city: z.city, lat: z.meeting_lat, lng: z.meeting_lng }]));
 
   // Aggregate attendance
   (att || []).forEach((a) => {
     const zInfo = zoneToCity.get(a.zone_id || '');
-    const city = zInfo?.city || 'Unknown';
+    const city = zInfo?.city || cityOfUser(a.user_id) || 'Unknown';
     if (!cityAgg.has(city)) cityAgg.set(city, { zones: new Set(), fes: new Set(), checkins: 0, total_hours: 0, engagements: 0, tff: 0, outlets: new Set(), lat: zInfo?.lat || null, lng: zInfo?.lng || null });
     const c = cityAgg.get(city)!;
     c.fes.add(a.user_id); c.checkins++;
@@ -1272,9 +1301,9 @@ export const getCityPerformance = asyncHandler(async (req: AuthRequest, res: Res
 
   // Aggregate forms
   (forms || []).forEach((f: any) => {
-    const zoneId = execZoneMap.get(f.user_id || '') || '';
+    const zoneId = (userById.get(f.user_id || '') as any)?.zone_id || '';
     const zInfo  = zoneToCity.get(zoneId);
-    const city   = zInfo?.city || 'Unknown';
+    const city   = zInfo?.city || cityOfUser(f.user_id) || 'Unknown';
     if (!cityAgg.has(city)) cityAgg.set(city, { zones: new Set(), fes: new Set(), checkins: 0, total_hours: 0, engagements: 0, tff: 0, outlets: new Set(), lat: zInfo?.lat || null, lng: zInfo?.lng || null });
     const c = cityAgg.get(city)!;
     c.engagements++; if (f.is_converted) c.tff++;
