@@ -138,3 +138,12 @@ test('parseImportResponse: a cancel counts as done, and "already exists" only ex
   const allExist = '<RESPONSE><CREATED>1</CREATED><ERRORS>2</ERRORS><LINEERROR>Unit \'PKT\' already exists</LINEERROR><LINEERROR>Stock Group \'Carrot\' already exists</LINEERROR></RESPONSE>';
   assert.strictEqual(T.parseImportResponse(allExist, { tolerateExisting: true }).ok, true);
 });
+
+test('stock item prices: latest standard selling rate and MRP; absent stays absent', () => {
+  const inner = `<NAME>Takii - Carrot - F1 Hyb - 1173 (100g)</NAME>
+    <STANDARDPRICELIST.LIST><DATE>20240401</DATE><RATE>1,250.00/PKTS</RATE></STANDARDPRICELIST.LIST>
+    <STANDARDPRICELIST.LIST><DATE>20251001</DATE><RATE>1450.00/PKTS</RATE></STANDARDPRICELIST.LIST>
+    <MRPDETAILS.LIST><FROMDATE>20251001</FROMDATE><MRPRATEDETAILS.LIST><STATENAME>Any</STATENAME><MRPRATE>1800.00/PKTS</MRPRATE></MRPRATEDETAILS.LIST></MRPDETAILS.LIST>`;
+  assert.deepStrictEqual(T.stockItemPrices(inner), { rate: 1450, mrp: 1800 });
+  assert.deepStrictEqual(T.stockItemPrices('<NAME>Ash Gourd</NAME>'), {});
+});

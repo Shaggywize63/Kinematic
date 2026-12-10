@@ -62,7 +62,7 @@ async function listVoucherTypes(url, company) {
 
 async function listStockItems(url, company) {
   const xml = await tallyPost(url, collectionRequest({ id: 'KinItems', type: 'StockItem', company,
-    fetch: ['Name', 'GUID', 'Parent', 'Category', 'BaseUnits', 'PartNumber', 'HSNDetails', 'GSTDetails'] }));
+    fetch: ['Name', 'GUID', 'Parent', 'Category', 'BaseUnits', 'PartNumber', 'HSNDetails', 'GSTDetails', 'StandardPriceList', 'MRPDetails'] }));
   return blocks(xml, 'STOCKITEM').map(b => {
     const rates = blocks(b.inner, 'RATEDETAILS.LIST').map(r => ({ head: child(r.inner, 'GSTRATEDUTYHEAD'), rate: parseFloat(child(r.inner, 'GSTRATE')) || 0 }));
     const igst = rates.find(r => /integrated|igst/i.test(r.head));
@@ -72,8 +72,39 @@ async function listStockItems(url, company) {
       stock_group: child(b.inner, 'PARENT'), unit: child(b.inner, 'BASEUNITS'), part_number: child(b.inner, 'PARTNUMBER'),
       hsn_code: child(b.inner, 'HSNCODE') || child(b.inner, 'HSN'),
       gst_rate: igst ? igst.rate : cgst ? cgst.rate * 2 : 0,
+      ...stockItemPrices(b.inner),
     };
   }).filter(i => i.name);
+}
+
+/** The number at the start of a Tally rate such as "1450.00/KG" (0 when absent). */
+function rateNumber(s) {
+  const n = parseFloat(String(s || '').replace(/,/g, '').trim());
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+}
+
+/**
+ * Selling rate and MRP of a stock item: the most recent entry of its standard selling price list
+ * and of its MRP details. Either is left out when Tally has none, so an absent price is never 0.
+ */
+function stockItemPrices(inner) {
+  const latest = (entries) => entries
+    .filter(e => e.value > 0)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+  const std = latest(blocks(inner, 'STANDARDPRICELIST.LIST').map(e => ({ date: child(e.inner, 'DATE'), value: rateNumber(child(e.inner, 'RATE')) })));
+  const mrps = [];
+  for (const m of blocks(inner, 'MRPDETAILS.LIST')) {
+    const date = child(m.inner, 'FROMDATE') || child(m.inner, 'DATE');
+    const rates = blocks(m.inner, 'MRPRATEDETAILS.LIST').map(r => rateNumber(child(r.inner, 'MRPRATE')));
+    const direct = rateNumber(child(m.inner, 'MRPRATE'));
+    const value = rates.find(v => v > 0) || direct;
+    mrps.push({ date, value });
+  }
+  const mrp = latest(mrps);
+  const out = {};
+  if (std) out.rate = std.value;
+  if (mrp) out.mrp = mrp.value;
+  return out;
 }
 
 /**
@@ -143,4 +174,4 @@ function parseImportResponse(xml, opts = {}) {
   return { ok: true, tally_voucher_id: lastVchId || undefined };
 }
 
-module.exports = { tallyPost, listCompanies, listLedgers, listGroups, listVoucherTypes, listStockItems, listVouchers, partiesFrom, parseImportResponse };
+module.exports = { stockItemPrices, tallyPost, listCompanies, listLedgers, listGroups, listVoucherTypes, listStockItems, listVouchers, partiesFrom, parseImportResponse };

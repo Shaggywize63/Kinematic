@@ -70,13 +70,14 @@ export const getHealth = asyncHandler<AuthRequest>(async (req, res) => {
   if (!integ) return notFound(res, 'Tally integration not found');
   const health = computeHealth({ agentSeenAt: integ.last_seen_at, profile: integ.tally_profile, config: integ.config ?? {} });
 
-  const { data: rows } = await supabaseAdmin.from('distribution_tally_masters')
-    .select('kind, status').eq('integration_id', integ.id).limit(20000);
+  // Exact counts per kind and status. Reading the rows themselves stopped at PostgREST's
+  // 1,000-row page, so a company with 1,292 parties showed at most 1,000.
   const counts: Record<string, Record<string, number>> = { stock_item: {}, party: {} };
-  for (const r of rows ?? []) {
-    const k = r.kind as string; const s = r.status as string;
-    (counts[k] ??= {})[s] = (counts[k][s] ?? 0) + 1;
-  }
+  await Promise.all((['stock_item', 'party'] as const).flatMap(kind => (['new', 'matched', 'imported', 'ignored'] as const).map(async status => {
+    const { count } = await supabaseAdmin.from('distribution_tally_masters').select('id', { count: 'exact', head: true })
+      .eq('integration_id', integ.id).eq('kind', kind).eq('status', status);
+    if (count) counts[kind][status] = count;
+  })));
   return ok(res, {
     ...health,
     agent_version: integ.agent_version,
@@ -356,6 +357,55 @@ export const agentProfile = asyncHandler<Request>(async (req, res) => {
   res.status(200).json({ ok: true });
 });
 
+/**
+ * Fill product prices from Tally where Kinematic has none: the company price list gets Tally's
+ * selling rate (else MRP), and the product's own price gets the MRP (else the rate). A price
+ * already set in Kinematic is never overwritten. Only for a connection pinned to a company,
+ * because the price list belongs to that company.
+ */
+export async function fillTallyPrices(
+  integ: { id: string; org_id: string; config: TallyIntegrationConfig | null },
+  items: Array<{ sku_id: string; data: Record<string, unknown> }>,
+): Promise<{ list_filled: number; product_filled: number }> {
+  const out = { list_filled: 0, product_filled: 0 };
+  const pinned = pinnedCompany(integ.config as Record<string, unknown> | null);
+  const withPrice = items.filter(i => tallyPrice(i.data) !== null);
+  if (!pinned || withPrice.length === 0) return out;
+  const priceListId = await ensureCompanyPriceList(integ.org_id, pinned);
+  const CHUNK = 40;
+  for (let i = 0; i < withPrice.length; i += CHUNK) {
+    const part = withPrice.slice(i, i + CHUNK);
+    const ids = part.map(p => p.sku_id);
+    if (priceListId) {
+      const { data: rows } = await supabaseAdmin.from('price_list_items').select('id, sku_id, base_price')
+        .eq('price_list_id', priceListId).in('sku_id', ids);
+      const bySku = new Map(((rows ?? []) as Array<{ id: string; sku_id: string; base_price: number | string | null }>).map(r => [r.sku_id, r]));
+      for (const p of part) {
+        const price = tallyPrice(p.data)!;
+        const row = bySku.get(p.sku_id);
+        if (!row) {
+          const { error } = await supabaseAdmin.from('price_list_items').insert({ price_list_id: priceListId, sku_id: p.sku_id, base_price: price });
+          if (!error) out.list_filled++;
+        } else if (!(Number(row.base_price) > 0)) {
+          const { error } = await supabaseAdmin.from('price_list_items').update({ base_price: price }).eq('id', row.id);
+          if (!error) out.list_filled++;
+        }
+      }
+    }
+    const { data: skus } = await supabaseAdmin.from('skus').select('id, price').eq('org_id', integ.org_id).in('id', ids);
+    for (const k of (skus ?? []) as Array<{ id: string; price: number | string | null }>) {
+      if (Number(k.price) > 0) continue;
+      const d = part.find(p => p.sku_id === k.id)?.data ?? {};
+      const mrp = Number(d.mrp) > 0 ? Number(d.mrp) : tallyPrice(d);
+      if (mrp && mrp > 0) {
+        const { error } = await supabaseAdmin.from('skus').update({ price: Math.round(mrp * 100) / 100 }).eq('id', k.id);
+        if (!error) out.product_filled++;
+      }
+    }
+  }
+  return out;
+}
+
 export const agentMasters = asyncHandler<Request>(async (req, res) => {
   const integ = await authAgent(req, res); if (!integ) return;
   const kind: MasterKind | null = req.body?.kind === 'stock_item' ? 'stock_item' : req.body?.kind === 'party' ? 'party' : null;
@@ -373,12 +423,16 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
     // .in() overruns PostgREST's URL limit, the lookup fails, every row then looks new and the
     // insert of a second pull collides with the first (HTTP 500 on /masters).
     const have = new Set<string>();
+    const linkedSku = new Map<string, string>();   // tally_guid -> sku_id, for products already linked
     const guids = items.map(i => i.tally_guid);
     for (let i = 0; i < guids.length; i += MASTER_LOOKUP_CHUNK) {
       const { data: existing, error: lookErr } = await supabaseAdmin.from('distribution_tally_masters')
-        .select('tally_guid').eq('integration_id', integ.id).eq('kind', kind).in('tally_guid', guids.slice(i, i + MASTER_LOOKUP_CHUNK));
+        .select('tally_guid, status, matched_ref_id').eq('integration_id', integ.id).eq('kind', kind).in('tally_guid', guids.slice(i, i + MASTER_LOOKUP_CHUNK));
       if (lookErr) { logger.error({ integration_id: integ.id, err: lookErr.message }, 'tally masters lookup failed'); res.status(500).json({ ok: false, error: 'lookup failed' }); return; }
-      for (const e of existing ?? []) have.add(e.tally_guid as string);
+      for (const e of existing ?? []) {
+        have.add(e.tally_guid as string);
+        if (kind === 'stock_item' && e.matched_ref_id && (e.status === 'matched' || e.status === 'imported')) linkedSku.set(e.tally_guid as string, e.matched_ref_id as string);
+      }
     }
     const fresh = items.filter(i => !have.has(i.tally_guid));
     const known = items.filter(i => have.has(i.tally_guid));
@@ -388,6 +442,14 @@ export const agentMasters = asyncHandler<Request>(async (req, res) => {
       await supabaseAdmin.from('distribution_tally_masters')
         .update({ name, data, last_seen_at: now, updated_at: now })
         .eq('integration_id', integ.id).eq('kind', kind).eq('tally_guid', tally_guid);
+    }
+
+    // Prices Tally reports for products that are already linked fill the gaps in Kinematic.
+    if (kind === 'stock_item' && linkedSku.size > 0) {
+      const priced = known.filter(it => linkedSku.has(it.tally_guid))
+        .map(it => ({ sku_id: linkedSku.get(it.tally_guid)!, data: it as unknown as Record<string, unknown> }));
+      try { await fillTallyPrices(integ, priced); }
+      catch (e) { logger.warn({ integration_id: integ.id, err: (e as Error).message }, 'tally price fill skipped'); }
     }
 
     if (fresh.length > 0) {

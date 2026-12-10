@@ -760,24 +760,42 @@ export function isTenantAdmin(user: { role?: string | null } | null | undefined)
   return (TENANT_ADMIN_ROLES as string[]).includes(r);
 }
 
+/**
+ * Why a user may not use a module, or null when they may. Shared by requireModule and
+ * requireAnyModule so both apply exactly the same entitlement + RBAC rules.
+ */
+export function moduleRefusal(user: NonNullable<AuthRequest['user']>, moduleName: string): string | null {
+  const role = user.role?.toLowerCase();
+  const permissions = user.permissions || [];
+  const entitlements = user.enabled_modules || [];
+
+  if (role === 'super_admin') return null;
+  // Entitlement gate: client must have purchased/been-granted the module. A strict list is complete, so an empty
+  // one denies too (Client Management ticks are the whole story).
+  if ((entitlements.length > 0 || user.entitlements_strict === true) && !entitlements.includes(moduleName)) {
+    return `Module not enabled for your account: ${moduleName}`;
+  }
+  // Per-user RBAC inside a client: legacy permissions array still respected.
+  if (permissions.includes(moduleName)) return null;
+  // If no per-user permissions exist (admin/main_admin defaults), entitlement is sufficient.
+  if (entitlements.includes(moduleName)) return null;
+
+  return `Unauthorized: Missing ${moduleName} module`;
+}
+
 export function requireModule(moduleName: string) {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) return unauthorized(res);
-    const role = req.user.role?.toLowerCase();
-    const permissions = req.user.permissions || [];
-    const entitlements = req.user.enabled_modules || [];
+    const why = moduleRefusal(req.user, moduleName);
+    return why ? forbidden(res, why) : next();
+  };
+}
 
-    if (role === 'super_admin') return next();
-    // Entitlement gate: client must have purchased/been-granted the module. A strict list is complete, so an empty
-    // one denies too (Client Management ticks are the whole story).
-    if ((entitlements.length > 0 || req.user.entitlements_strict === true) && !entitlements.includes(moduleName)) {
-      return forbidden(res, `Module not enabled for your account: ${moduleName}`);
-    }
-    // Per-user RBAC inside a client: legacy permissions array still respected.
-    if (permissions.includes(moduleName)) return next();
-    // If no per-user permissions exist (admin/main_admin defaults), entitlement is sufficient.
-    if (entitlements.includes(moduleName)) return next();
-
-    return forbidden(res, `Unauthorized: Missing ${moduleName} module`);
+/** Passes when ANY of the modules is allowed (products belong to both 'skus' and 'distribution_pricing'). */
+export function requireAnyModule(moduleNames: string[]) {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.user) return unauthorized(res);
+    const reasons = moduleNames.map(m => moduleRefusal(req.user!, m));
+    return reasons.some(r => r === null) ? next() : forbidden(res, reasons[0] ?? 'Forbidden');
   };
 }
