@@ -14,6 +14,7 @@ import { clientHasFlag } from '../lib/clientFlags';
 import { UNKNOWN_STORE_FALLBACK, buildFeedTitle, customerNamesBySubmission } from '../services/activityFeedTitle.service';
 import { DEMO_ORG_ID, isDemo, getMockSummary, getMockTrends, getMockFeed, getMockHeatmap, getMockLocations, getMockAttendanceToday, getMockCityPerformance, getMockOutletCoverage, getMockMobileHome, getMockBroadcasts, getMockLearningMaterials } from '../utils/demoData';
 import { buildCityResolver, groupAssignedCities } from '../services/analytics/cityAttribution';
+import { isTrackedOnLiveMap, isOnAttendanceBoard } from '../lib/fieldForce';
 
 /* ─────────────────────────────────────────────────────────────
    HELPERS
@@ -574,17 +575,11 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
   // Drop admin-tier presets whose designation is team/org-wide so a manager
   // never shows as a dot on the field map; field reps ('own', or no designation)
   // and supervisors (preset 'supervisor') are kept.
-  const ADMIN_TIER = new Set(['sub_admin', 'admin', 'main_admin', 'super_admin', 'client']);
-  let execs = (execsRaw || []).filter((u: any) => {
-    const rel = Array.isArray(u.org_role) ? u.org_role[0] : u.org_role;
-    const scope = rel?.data_scope;
-    // `includeManagers` tenants keep their manager tier on the map (that is the
-    // whole point of the flag), so this drop only applies to everyone else.
-    const isManagerTier = !includeManagers
-      && ADMIN_TIER.has(String(u.role || '').toLowerCase())
-      && (scope === 'team' || scope === 'all');
-    return !isManagerTier;
-  });
+  // The rule itself now lives in src/lib/fieldForce and is shared with the
+  // attendance board, so the map and the board can no longer drift apart —
+  // a supervisor who is a dot here is on the board too. Behaviour is
+  // unchanged: see isTrackedOnLiveMap.
+  let execs = (execsRaw || []).filter((u: any) => isTrackedOnLiveMap(u, includeManagers));
 
   // Supervisor-hierarchy scoping (opt-in per client): a team manager sees only
   // the field reps in their supervisor subtree. null = no restriction (every
@@ -696,10 +691,24 @@ export const getAttendanceToday = asyncHandler<AuthRequest>(async (req, res) => 
   const { city, city_id, zone_id, fe_id, user_id, date: passedDate } = req.query as Record<string, string>;
   const today = passedDate || isoDate(new Date());
 
+  // Who belongs on the board is decided by src/lib/fieldForce, NOT by a
+  // `role = 'executive'` filter. KOF has 19 working seats and not one of them
+  // carries that preset — every rep is `sub_admin` with a designation — so
+  // this query used to return an empty board for the entire tenant while the
+  // whole team was checking in. Same trap as getCityPerformance had.
+  //
+  // With `live_tracking_includes_managers` on, the board matches the live map
+  // (supervisors included); with it off it stays the narrow field-rep set, so
+  // no existing tenant's board changes.
+  const attIncludeManagers = await clientHasFlag(user.client_id, 'live_tracking_includes_managers');
   let execQuery = supabaseAdmin
-    .from('users').select('id, name, employee_id, zone_id, zones!zone_id(name)')
-    .eq('org_id', user.org_id).eq('role', 'executive').eq('is_active', true);
-  
+    .from('users')
+    .select('id, name, employee_id, zone_id, role, org_role:org_roles!org_role_id(name, data_scope), zones!zone_id(name)')
+    .eq('org_id', user.org_id).eq('is_active', true)
+    // A soft-deleted seat must never appear on the board — with the set now
+    // broader than one preset, an ex-employee would otherwise show as absent.
+    .is('deleted_at', null);
+
   if (isUUID(user.client_id)) {
     execQuery = execQuery.eq('client_id', user.client_id);
   } else if (isUUID(req.query.client_id as string)) {
@@ -714,9 +723,11 @@ export const getAttendanceToday = asyncHandler<AuthRequest>(async (req, res) => 
 
   if (isUUID(zone_id)) execQuery = execQuery.eq('zone_id', zone_id);
   if (isUUID(fe_id) || isUUID(user_id)) execQuery = execQuery.eq('id', fe_id || user_id);
-  const { data: execs, error: execErr } = await execQuery;
+  const { data: execsRaw, error: execErr } = await execQuery;
 
   if (execErr) return badRequest(res, execErr.message);
+
+  const execs = (execsRaw || []).filter((u: any) => isOnAttendanceBoard(u, attIncludeManagers));
 
   let attQuery = supabaseAdmin.from('attendance').select('*').eq('org_id', user.org_id).eq('date', today);
   if (isUUID(user.client_id)) {
