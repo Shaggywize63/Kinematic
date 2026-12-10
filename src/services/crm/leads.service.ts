@@ -18,6 +18,7 @@ import { isMinor } from '../../lib/age';
 import { logger } from '../../lib/logger';
 import { allocateLeadRef, normalizeLeadRef, LEAD_TYPES } from '../../lib/leadRef';
 import { isB2bClient } from '../../lib/b2bClients';
+import { allowsDuplicateLeadPhone } from '../../lib/leadDupeClients';
 import { blamesOptional, isUndefinedColumn, withoutKeys } from '../expenses/dbErrors';
 import type { Lead, LeadStatus } from '../../types/crm.types';
 
@@ -124,6 +125,14 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
   // The lead number is server-assigned and read-only: whatever a caller (route, import, webhook, KINI) put in the
   // payload is discarded; the number is only ever allocated below (connected-B2B clients only).
   delete (payload as Record<string, unknown>).ref_no;
+
+  // Resolve the sole-client id UP FRONT (single-client orgs where a super-admin
+  // create arrives with client_id = null — e.g. Aadinath, whose org has exactly
+  // one client) so BOTH the B2B requirement check and the duplicate-phone
+  // exemption below see the real client_id rather than null. No-op for
+  // multi-client orgs and when a client_id was already supplied.
+  payload.client_id = await resolveSoleClientId(org_id, payload.client_id ?? null);
+
   // Connected-B2B (Spark & Ray): a lead is a REQUIREMENT, not a person. One nodal
   // contact at a plant legitimately has several open leads — "NTPC · Dadri ·
   // Procurement — 150 mm Gate Valves" and "… — Butterfly Valves" are different
@@ -137,6 +146,13 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
   // shows the contact's leads together, so a true repeat is visible where it
   // matters. Every other tenant keeps the guard exactly as it was.
   const requirementLeads = isB2bClient((payload.client_id as string | null) ?? null);
+  // Aadinath (and any client in allowsDuplicateLeadPhone) books several open
+  // enquiries against ONE contact's mobile, so the phone guard — but NOT the
+  // email guard — is lifted for them. Kept in lockstep with the partial unique
+  // index ux_crm_leads_org_phone_hash_open, whose WHERE excludes the same
+  // client_id(s) (see migrations/migration_aadinath_dup_phone.sql); without
+  // that the DB race-net would still 23505 the second same-phone lead.
+  const dupePhoneAllowed = allowsDuplicateLeadPhone((payload.client_id as string | null) ?? null);
   if (!skipDedup && !requirementLeads) {
     if (payload.email) {
       const dup = await dedup.findLeadByEmail(org_id, payload.email);
@@ -144,7 +160,7 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
         throw new AppError(409, `A lead with this email already exists (id=${dup.id})`, 'DUPLICATE_LEAD');
       }
     }
-    if (payload.phone) {
+    if (payload.phone && !dupePhoneAllowed) {
       // Phone dedup runs alongside email — for B2C inbound where the user
       // forgets / reuses email, phone is the canonical identity. Helper
       // normalises both sides to last-10-digits so format variants collide.
@@ -154,13 +170,6 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
       }
     }
   }
-
-  // Single-client orgs: if the caller didn't scope the lead to a client
-  // (e.g. a super-admin whose own client_id is null), stamp the org's sole
-  // client so the lead isn't stranded with client_id = null — which hides
-  // it from client-scoped views and blocks lead→deal pipeline resolution.
-  // No-op for multi-client orgs and when a client_id was already supplied.
-  payload.client_id = await resolveSoleClientId(org_id, payload.client_id ?? null);
 
   // Validate status against the client's configured set (or the built-in
   // create whitelist when no custom statuses are configured). Zod only checks
