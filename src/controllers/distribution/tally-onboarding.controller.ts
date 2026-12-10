@@ -20,7 +20,7 @@ import { pinnedCompany } from '../../services/distribution/integrations/enqueue.
 import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
-  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName, LATEST_CONNECTOR_VERSION,
+  sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName, LATEST_CONNECTOR_VERSION, connectorOlderThan,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
@@ -123,16 +123,8 @@ export const requestMasterPull = asyncHandler<AuthRequest>(async (req, res) => {
 });
 
 /** Queue a "pull voucher/order status from Tally" command (the fetch-back half of 2-way order sync). */
-/** True when a connector version (e.g. "0.3.2") is older than `min` ("0.4.0"). Unknown versions are not blocked. */
-export function connectorOlderThan(version: string | null | undefined, min: string): boolean {
-  const parse = (v: string) => v.split('.').map(x => parseInt(x, 10) || 0);
-  if (!version || !/^\d+(\.\d+)*$/.test(version.trim())) return false;
-  const a = parse(version.trim()); const b = parse(min);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
-  }
-  return false;
-}
+export { connectorOlderThan };
+
 
 export const requestVoucherPull = asyncHandler<AuthRequest>(async (req, res) => {
   const integ = await loadTallyIntegration(req.user!.org_id, req.params.id, req.user);

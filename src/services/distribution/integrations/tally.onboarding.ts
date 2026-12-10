@@ -76,6 +76,18 @@ export function requiredLedgers(cfg: TallyIntegrationConfig): RequiredLedger[] {
  */
 export const LATEST_CONNECTOR_VERSION = '0.5.1';
 
+/** True when a connector version (e.g. "0.3.2") is older than `min` ("0.4.0"). Unknown versions are not blocked. */
+export function connectorOlderThan(version: string | null | undefined, min: string): boolean {
+  const parse = (v: string) => v.split('.').map(x => parseInt(x, 10) || 0);
+  if (!version || !/^\d+(\.\d+)*$/.test(version.trim())) return false;
+  const a = parse(version.trim()); const b = parse(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  }
+  return false;
+}
+
+
 const norm = (s: string) => s.trim().toLowerCase();
 
 /**
