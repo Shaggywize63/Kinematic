@@ -13,6 +13,7 @@ import { resolveProjectForEmailAsync, currentProjectKey, listProjectKeys, anonCl
 import { performRefresh, forgetRefreshReplay } from '../lib/authRefresh';
 import { rotateDeviceSession, buildDeviceLabel } from '../lib/deviceSession';
 import { checkClientAccess } from '../lib/clientAccess';
+import { canAccessDashboard } from '../lib/dashboardAccess';
 import * as passwordReset from '../services/auth/passwordReset.service';
 import { SSO_PROVIDERS, isSsoProvider, isSsoProjectAllowed, isSsoProviderEnabled, buildSsoAuthorizeUrl } from '../lib/sso';
 import { normalizeLoginIdentifier } from '../utils/loginIdentifier';
@@ -428,6 +429,26 @@ export const login = asyncHandler<Request>(async (req, res) => {
         success: false,
         error: clientAccess.message,
         code: clientAccess.reason === 'trial_ended' ? 'TRIAL_ENDED' : 'CLIENT_INACTIVE',
+      });
+    }
+  }
+
+  // Dashboard allow-list (opt-in per client): a tenant can reserve the web
+  // dashboard for head office while the field team keeps the mobile app.
+  //
+  // Keyed off an EXPLICIT `platform: 'web'` from the dashboard, never off
+  // "this doesn't look like mobile". An old installed app build that predates
+  // the X-Kinematic-Platform header must never be mistaken for a browser and
+  // have a field rep locked out of the app mid-shift — so this fails open for
+  // anything that does not positively identify itself as the dashboard.
+  if (effectivePlatform === 'web') {
+    const access = await canAccessDashboard(userProfile);
+    if (!access.allowed) {
+      logger.warn(`[Auth] Dashboard login refused for ${email} — not on this client's dashboard allow-list`);
+      return res.status(403).json({
+        success: false,
+        error: 'This account is for the mobile app. Ask your administrator for dashboard access.',
+        code: 'DASHBOARD_ACCESS_DENIED',
       });
     }
   }
