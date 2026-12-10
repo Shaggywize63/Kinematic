@@ -118,3 +118,32 @@ test('double-click flow accepts a pasted full command', async () => {
   assert.strictEqual(r.ok, true); assert.deepStrictEqual(api.seen, ['K7F-29X']);
   api.close();
 });
+
+test('pairAndInstall: a failing auto-start install still finishes pairing and sends the first report', async () => {
+  const api = await fakeApi(); const d = deps(); const c = collector();
+  let reported = false;
+  d.install = { install: () => { throw Object.assign(new Error('EBUSY: resource busy or locked, copyfile'), { code: 'EBUSY' }); } };
+  d.agent = { newContext: () => ({}), sendProfile: async () => { reported = true; return { tally_reachable: true, companies: ['Gomant'] }; } };
+  const r = await S.pairAndInstall({ code: 'k7f-29x', server: api.url, log: c.log, deps: d });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.installed, false);
+  assert.strictEqual(reported, true);
+  assert.ok(c.out.some(m => /Could not set up auto-start: EBUSY/.test(m)));
+  api.close();
+});
+
+test('replaceInstalledExe: stops the running connector first, retries a locked file, never throws', () => {
+  const I = require('../lib/install');
+  const calls = []; let tries = 0;
+  const ok = I.replaceInstalledExe('C:/ProgramData/Kinematic/TallyConnector/kinematic-tally-agent.exe', m => calls.push(m), {
+    end: () => calls.push('end'),
+    wait: () => calls.push('wait'),
+    copy: () => { tries++; if (tries < 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); },
+  });
+  assert.strictEqual(ok, true);
+  assert.strictEqual(calls[0], 'end');                 // stop before copying
+  assert.strictEqual(tries, 3);
+  const logs = []; const bad = I.replaceInstalledExe('C:/x.exe', m => logs.push(m), { end: () => {}, wait: () => {}, copy: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } });
+  assert.strictEqual(bad, false);
+  assert.ok(/Could not update the installed connector \(EBUSY\)/.test(logs[0]));
+});

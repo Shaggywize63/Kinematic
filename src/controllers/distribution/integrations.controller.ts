@@ -563,7 +563,9 @@ export const agentFetchJobs = asyncHandler<Request>(async (req, res) => {
   const { data: integration } = await supabaseAdmin.from('distribution_integrations')
     .select('id, org_id, provider, status, config, agent_secret').eq('id', integration_id).maybeSingle();
 
-  if (!integration) { res.status(200).json({ ok: true, jobs: [] }); return; }
+  // A deleted connection must not look healthy: the connector would keep polling it forever while
+  // the new connection (paired on the same PC) never hears from it.
+  if (!integration) { res.status(404).json({ ok: false, error: 'This Tally connection no longer exists in Kinematic. Pair this PC again with a new code from the dashboard.' }); return; }
   if (integration.provider !== 'tally') { res.status(200).json({ ok: true, jobs: [], message: 'wrong provider' }); return; }
   if (integration.status === 'disabled')  { res.status(200).json({ ok: true, jobs: [], message: 'disabled' }); return; }
   if (!verifyAgentSecret(req, integration.agent_secret as string | null)) {

@@ -116,7 +116,10 @@ async function cycle(ctx) {
   let json;
   try {
     const res = await fetch(ctx.cfg.polling_endpoint, { signal: AbortSignal.timeout(30000) });
-    if (!res.ok) throw new Error(`Kinematic poll returned HTTP ${res.status}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body && body.error ? body.error : `Kinematic poll returned HTTP ${res.status}`);
+    }
     json = await res.json();
     if (!json.ok) throw new Error(json.error || 'unknown');
   } catch (e) { ctx.log(`[ERROR] poll failed: ${e.message}`); return 0; }
