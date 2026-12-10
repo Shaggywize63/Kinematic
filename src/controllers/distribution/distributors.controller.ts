@@ -31,15 +31,25 @@ const distributorSchema = z.object({
 export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, getDemoDistributors());
-  const q = req.query.q as string | undefined;
+  // Search name, code, legal name, GSTIN and city. Characters that are PostgREST filter syntax are
+  // stripped so a typed comma or bracket can never change the filter.
+  const q = String(req.query.q ?? '').trim().replace(/[%,()*\\:"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
   const isActive = req.query.is_active as string | undefined;
-  let qb = supabaseAdmin.from('distributors').select('*').eq('org_id', user.org_id).order('name');
-  if (q) qb = qb.ilike('name', `%${q}%`);
-  if (isActive === 'true') qb = qb.eq('is_active', true);
-  if (isActive === 'false') qb = qb.eq('is_active', false);
-  const { data, error } = await qb;
-  if (error) return badRequest(res, error.message);
-  ok(res, data);
+  // PostgREST returns at most 1,000 rows per request, so the full dealer book (Solar Seeds has
+  // ~1,300 after importing its Tally ledgers) is read page by page.
+  const PAGE = 1000;
+  const rows: unknown[] = [];
+  for (let from = 0; from < 50_000; from += PAGE) {
+    let qb = supabaseAdmin.from('distributors').select('*').eq('org_id', user.org_id).order('name').order('id');
+    if (q) qb = qb.or(['name', 'code', 'legal_name', 'gstin'].map(c => `${c}.ilike.*${q}*`).concat(`address->>city.ilike.*${q}*`).join(','));
+    if (isActive === 'true') qb = qb.eq('is_active', true);
+    if (isActive === 'false') qb = qb.eq('is_active', false);
+    const { data, error } = await qb.range(from, from + PAGE - 1);
+    if (error) return badRequest(res, error.message);
+    rows.push(...(data ?? []));
+    if (!data || data.length < PAGE) break;
+  }
+  ok(res, rows);
 });
 
 export const get = asyncHandler(async (req: AuthRequest, res: Response) => {
