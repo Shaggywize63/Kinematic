@@ -45,6 +45,7 @@ import { istDateOf } from './attendanceRules.service';
 import { parseVisitTimestamp, parseLatLng, toLatLng, type LatLng } from './formVisit.service';
 import { haversineKm, sumTrailKm, type TrailFix } from './expenses/trail';
 import { detectHalts, type Halt } from './haltDetection';
+import { TRAIL_ACCURACY_LIMIT_M } from '../lib/trailThin';
 
 const DAY_MS = 86_400_000;
 /** An open shift older than this is treated as a forgotten check-out. */
@@ -138,6 +139,8 @@ export interface TrailRow {
   captured_at: string | number;
   is_mock?: boolean | null;
   is_suspect?: boolean | null;
+  /** GPS accuracy radius in metres; a coarse (km-scale) fix is too vague to draw on the route. */
+  accuracy_m?: number | null;
   /** HEARTBEAT / CHECK_IN / ... — only used to collapse repeated heartbeats on the route. */
   activity_type?: string | null;
 }
@@ -283,7 +286,10 @@ interface Waypoint {
   label: string;
 }
 
-interface Fix { ms: number; lat: number; lng: number; is_mock: boolean; is_suspect: boolean; activity_type: string | null }
+interface Fix { ms: number; lat: number; lng: number; is_mock: boolean; is_suspect: boolean; accuracy_m: number | null; activity_type: string | null }
+
+/** A coarse (km-scale) fix is too vague to place the rep on the drawn route — see TRAIL_ACCURACY_LIMIT_M. */
+const isTooCoarse = (f: Fix): boolean => f.accuracy_m != null && Number.isFinite(f.accuracy_m) && f.accuracy_m > TRAIL_ACCURACY_LIMIT_M;
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
@@ -304,7 +310,8 @@ export interface DayTravelComputation {
   travel: DayTravel;
   /**
    * The ordered pings the halts were found in: attendance check-in point, the usable (non-mock,
-   * non-suspect) fixes inside the shift, attendance check-out point. Empty when there is no usable shift.
+   * non-suspect, non-coarse) fixes inside the shift, attendance check-out point. Empty when there is
+   * no usable shift.
    */
   path: PathPing[];
 }
@@ -351,7 +358,7 @@ export function computeDayTravel(input: BuildDayTravelInput): DayTravelComputati
     const ms = typeof t.captured_at === 'number' ? t.captured_at : Date.parse(String(t.captured_at));
     const pt = toLatLng(t.lat, t.lng);
     if (!Number.isFinite(ms) || !pt || ms < win.startMs || ms > win.endMs) continue;
-    trail.push({ ms, lat: pt.lat, lng: pt.lng, is_mock: !!t.is_mock, is_suspect: !!t.is_suspect, activity_type: typeof t.activity_type === 'string' ? t.activity_type : null });
+    trail.push({ ms, lat: pt.lat, lng: pt.lng, is_mock: !!t.is_mock, is_suspect: !!t.is_suspect, accuracy_m: t.accuracy_m == null ? null : Number(t.accuracy_m), activity_type: typeof t.activity_type === 'string' ? t.activity_type : null });
   }
   trail.sort((a, b) => a.ms - b.ms);
 
@@ -369,7 +376,10 @@ export function computeDayTravel(input: BuildDayTravelInput): DayTravelComputati
   // attendance check-out point. (Punches are normally also stored as CHECK_IN / CHECK_OUT fixes at the
   // same instant — not added twice.) Halts are detected on this path up front, BEFORE the legs, so each
   // stop can anchor the travel to and from it.
-  const usable = trail.filter((f) => !f.is_mock && !f.is_suspect);
+  // The drawn route excludes spoofed/teleport fixes AND coarse low-accuracy ones: a km-scale fix would
+  // wander the route across the city (and the map road-snaps it into streets the rep never travelled).
+  // Distance (legBetween, below) is computed independently with its own speed guards — not changed here.
+  const usable = trail.filter((f) => !f.is_mock && !f.is_suspect && !isTooCoarse(f));
   const path: PathPing[] = usable.map((f) => ({ ms: f.ms, lat: f.lat, lng: f.lng, activity_type: f.activity_type }));
   const inPt = toLatLng(att.checkin_lat, att.checkin_lng);
   if (inPt && path[0]?.ms !== win.startMs) path.unshift({ ms: win.startMs, lat: inPt.lat, lng: inPt.lng, activity_type: 'CHECK_IN' });

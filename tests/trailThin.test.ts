@@ -11,7 +11,7 @@ jest.mock('../src/lib/supabase', () => {
   return { supabaseAdmin: m.client, supabase: m.client, getUserClient: () => m.client };
 });
 
-import { collapseDuplicatePings } from '../src/lib/trailThin';
+import { collapseDuplicatePings, dropUntrustworthyPings, isUntrustworthyFix, TRAIL_ACCURACY_LIMIT_M } from '../src/lib/trailThin';
 import { getUserLocationTrail } from '../src/controllers/location-trail.controller';
 
 const supa = () => (global as any).__supa;
@@ -85,6 +85,46 @@ describe('collapseDuplicatePings', () => {
   });
 });
 
+describe('dropUntrustworthyPings', () => {
+  const row = (over: Record<string, unknown> = {}) => ({ lat: 12.73, lng: 75.95, captured_at: at(0), activity_type: 'HEARTBEAT', ...over });
+
+  it('drops a client-reported mock/simulated GPS fix', () => {
+    expect(isUntrustworthyFix(row({ is_mock: true }))).toBe(true);
+    expect(dropUntrustworthyPings([row({ is_mock: true }), row()])).toHaveLength(1);
+  });
+
+  it('drops a server-flagged impossible-speed (teleport) fix', () => {
+    expect(isUntrustworthyFix(row({ is_suspect: true }))).toBe(true);
+    expect(dropUntrustworthyPings([row({ is_suspect: true }), row()])).toHaveLength(1);
+  });
+
+  it('drops a coarse fix whose accuracy radius exceeds the limit (the Phoolchand Kori case: 4-8 km fixes)', () => {
+    expect(isUntrustworthyFix(row({ accuracy_m: 5633 }))).toBe(true);
+    expect(isUntrustworthyFix(row({ accuracy_m: 8016 }))).toBe(true);
+    const out = dropUntrustworthyPings([row({ accuracy_m: 5633 }), row({ accuracy_m: 20 }), row({ accuracy_m: 8016 })]);
+    expect(out.map((r) => r.accuracy_m)).toEqual([20]);
+  });
+
+  it('keeps a precise fix and one exactly at the limit; only strictly-greater is dropped', () => {
+    expect(isUntrustworthyFix(row({ accuracy_m: 20 }))).toBe(false);
+    expect(isUntrustworthyFix(row({ accuracy_m: TRAIL_ACCURACY_LIMIT_M }))).toBe(false);
+    expect(isUntrustworthyFix(row({ accuracy_m: TRAIL_ACCURACY_LIMIT_M + 0.1 }))).toBe(true);
+  });
+
+  it('keeps a fix with no reported accuracy (unknown is not untrustworthy — e.g. a check-in bookend)', () => {
+    expect(isUntrustworthyFix(row({ activity_type: 'CHECK_IN' }))).toBe(false);
+    expect(isUntrustworthyFix(row({ accuracy_m: null }))).toBe(false);
+    expect(dropUntrustworthyPings([row(), row({ activity_type: 'CHECK_OUT' })])).toHaveLength(2);
+  });
+
+  it('does not mutate its input', () => {
+    const rows = [row({ is_mock: true }), row()];
+    const snapshot = JSON.stringify(rows);
+    dropUntrustworthyPings(rows);
+    expect(JSON.stringify(rows)).toBe(snapshot);
+  });
+});
+
 describe('GET /users/:id/location-trail', () => {
   /** Calls the handler and resolves with the JSON body (asyncHandler doesn't return its promise). */
   const fetchTrail = () => new Promise<any>((resolve, reject) => {
@@ -109,6 +149,23 @@ describe('GET /users/:id/location-trail', () => {
       ['HEARTBEAT', 12.7296, 75.9534],
       ['CHECK_IN', 12.73, 75.96],
       ['HEARTBEAT', 12.74, 75.97],
+    ]);
+  });
+
+  it('drops mock / teleport / coarse-accuracy pings before drawing the trail', async () => {
+    const stored = [
+      hb(0, 12.73, 75.95, 'CHECK_IN'),                                   // kept (bookend, no accuracy)
+      { ...hb(60, 19.11, 72.92), accuracy_m: 4631 },                     // dropped: coarse (~4.6 km)
+      { ...hb(120, 18.90, 72.81), accuracy_m: 20 },                      // kept: precise
+      { ...hb(180, 28.70, 77.10), is_mock: true, accuracy_m: 15 },       // dropped: mock GPS
+      { ...hb(240, 1.00, 1.00), is_suspect: true, accuracy_m: 15 },      // dropped: teleport
+    ];
+    supa().setDefault('work_activity', { data: stored });
+    const body = await fetchTrail();
+    expect(body.success).toBe(true);
+    expect(body.data.map((r: any) => [r.activity_type, r.lat, r.lng])).toEqual([
+      ['CHECK_IN', 12.73, 75.95],
+      ['HEARTBEAT', 18.90, 72.81],
     ]);
   });
 

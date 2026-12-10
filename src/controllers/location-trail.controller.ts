@@ -16,7 +16,7 @@
  */
 import { Response } from 'express';
 import { supabaseAdmin } from '../lib/supabase';
-import { collapseDuplicatePings } from '../lib/trailThin';
+import { collapseDuplicatePings, dropUntrustworthyPings } from '../lib/trailThin';
 import { AuthRequest } from '../types';
 import { asyncHandler, AppError, sendSuccess } from '../utils';
 
@@ -45,7 +45,7 @@ export const getUserLocationTrail = asyncHandler<AuthRequest>(async (req: AuthRe
 
   const { data, error } = await supabaseAdmin
     .from('work_activity')
-    .select('lat, lng, battery_percentage, captured_at, activity_type')
+    .select('lat, lng, battery_percentage, captured_at, activity_type, is_mock, is_suspect, accuracy_m')
     .eq('org_id', req.user!.org_id)
     .eq('user_id', targetUserId)
     .in('activity_type', types)
@@ -58,7 +58,12 @@ export const getUserLocationTrail = asyncHandler<AuthRequest>(async (req: AuthRe
     .limit(5000);
 
   if (error) throw new AppError(500, error.message, 'DB_ERROR');
-  // Older Android builds stored the same fix many times a second; collapse those (and 0,0 "no fix"
-  // rows) so the map and the CSV show real pings, not thousands of stacked copies.
-  sendSuccess(res, collapseDuplicatePings(data ?? []), 'Location trail fetched');
+  // Two-stage tidy before the map draws (and road-snaps) the trail:
+  //  1. dropUntrustworthyPings — remove spoofed (is_mock), impossible-speed (is_suspect) and coarse
+  //     low-accuracy fixes. A device sending "approximate location" reports a km-scale radius, so the
+  //     raw points wander across the city and road-snapping invents a route through places the rep
+  //     never visited. (This is what made Phoolchand Kori's trail show streets he wasn't on.)
+  //  2. collapseDuplicatePings — older Android builds stored the same fix many times a second; collapse
+  //     those (and 0,0 "no fix" rows) so the map and the CSV show real pings, not thousands of copies.
+  sendSuccess(res, collapseDuplicatePings(dropUntrustworthyPings(data ?? [])), 'Location trail fetched');
 });
