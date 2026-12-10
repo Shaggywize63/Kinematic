@@ -119,6 +119,54 @@ export function knownProjectKeys(): string[] {
 }
 
 /**
+ * Every gateway hostname a project's stack answers on, newest name first.
+ *
+ * A stack keeps its old public names forever, because STORED object URLs
+ * (`checkin_selfie_url`, signatures, receipts, attachments) carry whatever host
+ * was current when the row was written, and `media.controller` reads that host
+ * to decide which project's storage to sign an object against. The default
+ * stack has been renamed twice — `supabase-tata` -> `dataapi-tata` (Dec 2026),
+ * then `dataapi-tata` -> the client-neutral `dataapi` — so three names are live
+ * and all three must resolve back to it. Without that, the host hint silently
+ * stops matching and every lookup degrades to probing each project in turn:
+ * still correct, but slower, and it hides a real misconfiguration.
+ *
+ * `<PREFIX>_DATA_API_ALT_HOSTS` (comma-separated, no scheme) adds names without
+ * a deploy; the project's own configured URL host is always included.
+ */
+function altHostsFor(key: string): string[] {
+  const envKey = key === DEFAULT_PROJECT
+    ? 'DATA_API_ALT_HOSTS'
+    : `${key.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_DATA_API_ALT_HOSTS`;
+  return String(process.env[envKey] || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function projectHosts(key: string): string[] {
+  const hosts: string[] = [];
+  try {
+    const u = lookupConfig(key)?.url;
+    if (u) hosts.push(new URL(u).host.toLowerCase());
+  } catch { /* unparsable configured URL — fall back to the alt list alone */ }
+  for (const h of altHostsFor(key)) if (!hosts.includes(h)) hosts.push(h);
+  return hosts;
+}
+
+/**
+ * The project whose stack serves `host`, or undefined when no project claims it
+ * (an unknown or legacy-but-unregistered name). Callers treat the answer as a
+ * HINT and must stay correct without it.
+ */
+export function projectKeyForHost(host?: string | null): string | undefined {
+  if (!host) return undefined;
+  const want = String(host).trim().toLowerCase();
+  if (!want) return undefined;
+  return knownProjectKeys().find((k) => projectHosts(k).includes(want));
+}
+
+/**
  * Effective fallback project for code paths that have no explicit project: a
  * missing/unknown X-Kinematic-Project header, an unmatched login email, or
  * out-of-request code (scripts, cron jobs, module init).

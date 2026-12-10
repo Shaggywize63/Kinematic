@@ -29,7 +29,7 @@ Everything runs in AWS account `023620758744`, region `ap-south-1`, ECS cluster 
 |---|---|---|
 | `kinematic-backend` | this API (task def `kinematic-backend`) | `api.kinematicapp.com` |
 | `kinematic-supabase` | **Kinematic tenant**: PostgREST + GoTrue + storage-api + nginx | `dataapi-kinematic.kinematicapp.com` (legacy alias `supabase-kinematic.kinematicapp.com` still resolves — never remove it, stored `file_url`s may contain it literally) |
-| `kinematic-supabase-tata` | **Tata tenant**: same stack | `dataapi-tata.kinematicapp.com` (legacy alias `supabase-tata.kinematicapp.com` still resolves, same reason) |
+| `kinematic-supabase-tata` | **Tata tenant** (the `default` project): same stack | `dataapi.kinematicapp.com` — **client-neutral, use this one**. Legacy aliases `dataapi-tata.kinematicapp.com` and `supabase-tata.kinematicapp.com` still resolve; never remove either, stored `file_url`s contain them literally |
 
 The ECS service/target-group names above still say "supabase" — that's an internal AWS resource
 id nobody outside this account sees, and renaming it means recreating the service, so it was left
@@ -37,6 +37,18 @@ alone. Only the public hostnames and the env vars below were renamed.
 
 - The backend reaches them via env `KINEMATIC_DATA_API_URL` (Kinematic) and `DATA_API_URL` (Tata) —
   renamed from `KINEMATIC_SUPABASE_URL`/`SUPABASE_URL` in Dec 2026; see `src/lib/projects.ts`.
+- **A stack's hostname must never identify a client.** Image URLs are user-visible (attendance
+  selfies, signatures, receipts), so a host like `dataapi-tata` told every other tenant whose stack
+  they were looking at. The default stack is therefore served at the neutral `dataapi.` and the
+  client-named hosts are kept only so old rows keep resolving.
+- Renaming a host does NOT move or re-sign anything: a storage token is a JWT over the object PATH
+  only, so the same token works on every name a stack answers on, and objects are never touched.
+- **Every name a stack has ever answered on must stay mapped to it.** Stored object URLs keep the
+  host that was current when the row was written, and `media.controller` reads it to pick which
+  project's storage to sign against. `projectHosts()` / `projectKeyForHost()` in `src/lib/projects.ts`
+  own that mapping; add retired names to `DATA_API_ALT_HOSTS` (default stack) or
+  `<PROJECT>_DATA_API_ALT_HOSTS`. Get this wrong and nothing breaks loudly — signing just falls back
+  to probing every project — so `tests/projectHosts.test.ts` guards it.
 - Postgres is RDS `kinematic-mumbai-test` (Postgres 17, **database `kinematic`** for the Kinematic tenant,
   master user `kinematic_admin` with an AWS-managed secret `rds!db-…`). It is named "test" but is the live
   Kinematic database. **The Tata tenant is database `tata` on the SAME instance** (verified 3 Dec 2026), and its

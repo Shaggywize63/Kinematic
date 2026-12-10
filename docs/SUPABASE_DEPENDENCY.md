@@ -15,6 +15,37 @@ their APIs.
 
 All four share one 0.25 vCPU / 1 GB Fargate task per tenant — thin for the traffic they carry.
 
+## Public hostnames — never client-named
+
+Every name points at the one `kinematic-alb`, which separates the stacks by Host header; a wildcard
+`*.kinematicapp.com` ACM cert covers all of them, so adding a name needs no new certificate.
+
+| Stack | Serve on | Still answers on (never remove) |
+|---|---|---|
+| `kinematic-supabase-tata` (the `default` project) | `dataapi.kinematicapp.com` | `dataapi-tata.…`, `supabase-tata.…` |
+| `kinematic-supabase` | `dataapi-kinematic.kinematicapp.com` | `supabase-kinematic.…` |
+
+Storage URLs are user-visible — an attendance selfie, a signature, a receipt — so a host naming one
+client told every other tenant whose stack they were looking at. The default stack is therefore
+served at the neutral `dataapi.` (Dec 2026), and the client-named hosts are retained **only** so
+rows written under them keep resolving.
+
+Two things make such a rename cheap, and both are worth knowing before the next one:
+
+- **No object is touched and no URL is re-signed.** A storage token is a JWT whose payload carries
+  the object PATH and nothing else, so the identical token verifies on every name the stack answers
+  on. Renaming is a routing change, not a data migration.
+- **The old names become load-bearing.** Stored URLs keep the host that was current when the row was
+  written, and `media.controller` reads that host to choose which project's storage to sign against.
+  `projectHosts()` / `projectKeyForHost()` in `src/lib/projects.ts` map every name back to its stack;
+  retired names go in `DATA_API_ALT_HOSTS` / `<PROJECT>_DATA_API_ALT_HOSTS`. Miss one and nothing
+  fails loudly — signing just falls back to probing every project — so
+  `tests/projectHosts.test.ts` pins it.
+
+When rewriting stored URLs after a rename, scan **json/jsonb and text[] columns as well as
+text/varchar, in BOTH databases**: mobile apps upload without a project header, so a Kinematic-org
+row can legitimately point at the default stack's host.
+
 ## Removed in this change (vendor-cloud remnants, all dormant)
 - `src/lib/supabaseManagement.ts` and `src/services/provisionClient.service.ts` — created dedicated projects through
   `api.supabase.com`. `POST /clients/provision` now answers 410 and `GET /clients/provision/preflight` says "not available",

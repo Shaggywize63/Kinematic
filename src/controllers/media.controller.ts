@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import { adminClientFor, knownProjectKeys, getProjectConfig, currentProjectKey } from '../lib/projects';
+import { adminClientFor, knownProjectKeys, projectKeyForHost, currentProjectKey } from '../lib/projects';
 import { AuthRequest } from '../types';
 import { ok, badRequest, forbidden } from '../utils';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -72,9 +72,9 @@ function parseObjectRef(bucket?: string, path?: string, url?: string): { bucket:
  */
 function signingCandidates(host?: string): string[] {
   const keys = knownProjectKeys();
-  const byHost = host
-    ? keys.find((k) => { try { return new URL(getProjectConfig(k).url).host === host; } catch { return false; } })
-    : undefined;
+  // Matches a stack's CURRENT name and every earlier one it still answers on
+  // (see projectHosts): a row written before a rename must still point home.
+  const byHost = projectKeyForHost(host);
   return [byHost, currentProjectKey(), ...keys]
     .filter((k): k is string => !!k)
     .filter((k, i, a) => a.indexOf(k) === i);
