@@ -41,7 +41,12 @@ async function pairAndInstall({ code, server, noInstall = false, log, deps = {} 
   const cfg = { ...json.config, company_name: json.company_name || null };
   const p = cfgMod.saveConfig(cfg);
   log(`Paired. Config saved to ${p}`);
-  const installed = noInstall ? false : inst.install(log);
+  // Installing auto-start must never stop the pairing from finishing (first report, next steps).
+  let installed = false;
+  if (!noInstall) {
+    try { installed = inst.install(log); }
+    catch (e) { log(`Could not set up auto-start: ${e.message}`); }
+  }
 
   const ctx = agent.newContext(cfg, log);
   // A failure here is about reaching Kinematic, not Tally: don't blame Tally for it. The connector retries by itself.

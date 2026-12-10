@@ -311,3 +311,15 @@ describe('company-specific voucher types and unused tax ledgers', () => {
     await expect(renderTallyXml({ ...INT, config: cfg }, 'invoice', 'i1')).rejects.toThrow(/INV-2 carries tax but no Tally ledger is set/);
   });
 });
+
+import { agentFetchJobs } from '../src/controllers/distribution/integrations.controller';
+describe('a deleted connection', () => {
+  it('tells a still-polling connector it no longer exists instead of answering OK', async () => {
+    supa().reset();
+    supa().setDefault('distribution_integrations', { data: null, error: null });
+    const res = await run(agentFetchJobs, { params: { id: '11111111-2222-4333-8444-555555555555' }, query: { key: 'k' } });
+    expect(res.statusCode).toBe(404);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error).toMatch(/no longer exists.*Pair this PC again/);
+  });
+});

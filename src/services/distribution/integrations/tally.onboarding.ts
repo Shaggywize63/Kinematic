@@ -74,7 +74,7 @@ export function requiredLedgers(cfg: TallyIntegrationConfig): RequiredLedger[] {
  * The connector version the download link serves. Keep in step with tally-agent/package.json
  * (a test checks it); the dashboard shows "Update available" to PCs running anything older.
  */
-export const LATEST_CONNECTOR_VERSION = '0.5.0';
+export const LATEST_CONNECTOR_VERSION = '0.5.1';
 
 const norm = (s: string) => s.trim().toLowerCase();
 

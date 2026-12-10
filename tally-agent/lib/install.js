@@ -9,6 +9,27 @@ const TASK = 'Kinematic Tally Connector';
 
 function run(cmd, args) { return spawnSync(cmd, args, { encoding: 'utf-8', windowsHide: true }); }
 
+/** Wait without blocking the event loop forever (Windows needs a moment to release a stopped .exe). */
+function pause(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+/**
+ * Copy this .exe over the installed one. The installed copy is locked while the background task
+ * runs it, so the task is stopped first and the copy retried briefly. Never throws: a failed copy
+ * is reported and the old copy keeps running, which is better than leaving pairing half-done.
+ */
+function replaceInstalledExe(exe, log, ops = { copy: fs.copyFileSync, end: () => run('schtasks', ['/End', '/TN', TASK]), wait: pause }) {
+  if (path.resolve(process.execPath) === path.resolve(exe)) return true;
+  ops.end();                                       // stop the running connector so its .exe is unlocked
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try { ops.copy(process.execPath, exe); return true; }
+    catch (e) {
+      if (attempt === 5) { log(`Could not update the installed connector (${e.code || e.message}). Close any running connector window and run this again.`); return false; }
+      ops.wait(1000 * attempt);
+    }
+  }
+  return false;
+}
+
 function install(log) {
   if (process.platform !== 'win32') { log('Auto-start install is Windows-only; run "node index.js run" under your own supervisor.'); return false; }
   const dir = dataDir();
@@ -16,7 +37,7 @@ function install(log) {
   let exe, args;
   if (isPackaged()) {
     exe = path.join(dir, 'kinematic-tally-agent.exe');
-    if (path.resolve(process.execPath) !== path.resolve(exe)) fs.copyFileSync(process.execPath, exe);
+    replaceInstalledExe(exe, log);
     args = 'run';
   } else {
     exe = process.execPath;
@@ -27,6 +48,9 @@ function install(log) {
   if (create.status !== 0) { log(`Could not register the startup task (run as Administrator?): ${(create.stderr || create.stdout || '').trim()}`); return false; }
   // The config holds the agent secret: restrict the folder to SYSTEM + Administrators.
   run('icacls', [dir, '/inheritance:r', '/grant:r', 'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F']);
+  // Restart, so the running connector loads the connection that was just paired (a task that is
+  // already running ignores /Run and would keep the old settings).
+  run('schtasks', ['/End', '/TN', TASK]);
   run('schtasks', ['/Run', '/TN', TASK]);
   log(`Installed. "${TASK}" starts automatically with Windows and is running now.`);
   return true;
@@ -51,4 +75,4 @@ function relaunchElevated() {
   return r.status === 0;
 }
 
-module.exports = { install, uninstall, isAdmin, relaunchElevated, TASK };
+module.exports = { install, uninstall, isAdmin, relaunchElevated, replaceInstalledExe, TASK };
