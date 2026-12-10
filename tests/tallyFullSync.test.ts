@@ -323,3 +323,13 @@ describe('a deleted connection', () => {
     expect(res.body.error).toMatch(/no longer exists.*Pair this PC again/);
   });
 });
+
+import { withConnectorVersion } from '../src/controllers/distribution/integrations.controller';
+describe('integrations list: connector version', () => {
+  it('marks a Tally connection whose PC runs an older connector, leaves other providers alone', () => {
+    expect(withConnectorVersion({ provider: 'tally', agent_version: '0.3.2' })).toMatchObject({ agent_update_available: true, latest_agent_version: expect.any(String) });
+    expect(withConnectorVersion({ provider: 'tally', agent_version: require('../tally-agent/package.json').version })).toMatchObject({ agent_update_available: false });
+    expect(withConnectorVersion({ provider: 'tally', agent_version: null })).toMatchObject({ agent_update_available: false });
+    expect(withConnectorVersion({ provider: 'zoho_books', agent_version: null })).toEqual({ provider: 'zoho_books', agent_version: null });
+  });
+});

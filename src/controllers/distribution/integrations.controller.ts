@@ -27,7 +27,7 @@ import { asyncHandler, ok, created, badRequest, notFound } from '../../utils';
 import { storeCredentials } from '../../services/distribution/integrations/credentialsVault';
 import { renderTallyXml, partyLedger, type EventKind, type EventAction } from '../../services/distribution/integrations/tally.mapper';
 import { logger } from '../../lib/logger';
-import { publicApiBase } from '../../services/distribution/integrations/tally.onboarding';
+import { publicApiBase, LATEST_CONNECTOR_VERSION, connectorOlderThan } from '../../services/distribution/integrations/tally.onboarding';
 
 type Provider = 'tally' | 'quickbooks' | 'zoho_books' | 'busy' | 'marg';
 
@@ -56,12 +56,19 @@ export function sanitiseIntegration<T extends Record<string, unknown>>(row: T): 
 export const listIntegrations = asyncHandler<AuthRequest>(async (req, res) => {
   const { org_id } = req.user!;
   const { data, error } = await scopeIntegrations(supabaseAdmin.from('distribution_integrations')
-    .select('id, org_id, client_id, provider, label, status, config, last_seen_at, last_sync_at, last_error, last_event_count, agent_last_error, agent_last_error_at, created_at, updated_at')
+    .select('id, org_id, client_id, provider, label, status, config, last_seen_at, last_sync_at, last_error, last_event_count, agent_last_error, agent_last_error_at, agent_version, created_at, updated_at')
     .eq('org_id', org_id), req.user)
     .order('created_at', { ascending: false });
   if (error) return badRequest(res, error.message);
-  return ok(res, data ?? []);
+  // Connector version on each Tally PC beside the latest one, so the list shows who needs an update.
+  return ok(res, (data ?? []).map(row => withConnectorVersion(row as Record<string, unknown>)));
 });
+
+export function withConnectorVersion<T extends Record<string, unknown>>(row: T): T & { latest_agent_version?: string; agent_update_available?: boolean } {
+  if (row.provider !== 'tally') return row;
+  const v = (row.agent_version as string | null | undefined) ?? null;
+  return { ...row, latest_agent_version: LATEST_CONNECTOR_VERSION, agent_update_available: connectorOlderThan(v, LATEST_CONNECTOR_VERSION) };
+}
 
 export const getIntegration = asyncHandler<AuthRequest>(async (req, res) => {
   const { org_id } = req.user!;
