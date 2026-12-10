@@ -76,7 +76,7 @@ export function dbTravelFetchers(orgId?: string | null, opts: DbTravelFetcherOpt
     async trail(userId, fromIso, toIso): Promise<TrailRow[]> {
       let q = supabaseAdmin
         .from('work_activity')
-        .select('lat, lng, captured_at, is_mock, is_suspect, activity_type')
+        .select('lat, lng, captured_at, is_mock, is_suspect, accuracy_m, activity_type')
         .eq('user_id', userId)
         .gte('captured_at', fromIso)
         .lte('captured_at', toIso)

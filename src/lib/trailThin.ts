@@ -20,6 +20,38 @@ export interface TrailRow {
   lng: number | null;
   captured_at: string;
   activity_type?: string | null;
+  /**
+   * Per-ping GPS trust signals, written by misc.controller `updateUserStatus`. Older rows (and clients
+   * that don't report them) leave them null/undefined — "unknown", which is never treated as untrustworthy.
+   */
+  is_mock?: boolean | null;
+  is_suspect?: boolean | null;
+  accuracy_m?: number | null;
+}
+
+/**
+ * A fix whose reported accuracy radius exceeds this (metres) is a coarse network / cell-tower fallback,
+ * not a real GPS position — its true location is anywhere inside a multi-km circle. Plotting it, and
+ * especially road-snapping it on the Live Trailing map, invents a route through places the rep never
+ * visited (a device sending "approximate location" instead of precise reports 4-8 km radii). 500 m keeps
+ * normal urban GPS (typically <100 m, up to ~200-300 m indoors) and rejects the km-scale coarse fixes.
+ */
+export const TRAIL_ACCURACY_LIMIT_M = 500;
+
+/**
+ * True when a ping must not be drawn on the trail: client-reported mock/simulated GPS, a server-flagged
+ * impossible-speed jump, or a fix too coarse to place the rep. A ping with no reported accuracy is kept
+ * (unknown, not bad), matching how the rest of the travel pipeline treats mock/suspect.
+ */
+export function isUntrustworthyFix(row: TrailRow): boolean {
+  if (row.is_mock === true || row.is_suspect === true) return true;
+  const acc = row.accuracy_m == null ? null : Number(row.accuracy_m);
+  return acc != null && Number.isFinite(acc) && acc > TRAIL_ACCURACY_LIMIT_M;
+}
+
+/** Drops spoofed / teleport / low-accuracy pings so the trail only draws fixes we can trust. Input is not mutated. */
+export function dropUntrustworthyPings<T extends TrailRow>(rows: T[]): T[] {
+  return rows.filter((r) => !isUntrustworthyFix(r));
 }
 
 /** `rows` must be ordered by captured_at ascending (the controller's query is). Input is not mutated. */
