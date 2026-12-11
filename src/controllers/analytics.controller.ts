@@ -15,6 +15,7 @@ import { UNKNOWN_STORE_FALLBACK, buildFeedTitle, customerNamesBySubmission } fro
 import { DEMO_ORG_ID, isDemo, getMockSummary, getMockTrends, getMockFeed, getMockHeatmap, getMockLocations, getMockAttendanceToday, getMockCityPerformance, getMockOutletCoverage, getMockMobileHome, getMockBroadcasts, getMockLearningMaterials } from '../utils/demoData';
 import { buildCityResolver, groupAssignedCities } from '../services/analytics/cityAttribution';
 import { isTrackedOnLiveMap, isOnAttendanceBoard } from '../lib/fieldForce';
+import { attendanceHeadcount, attendancePercent } from '../lib/attendanceHeadcount';
 
 /* ─────────────────────────────────────────────────────────────
    HELPERS
@@ -168,9 +169,11 @@ export const getSummary = asyncHandler(async (req: AuthRequest, res: Response, n
   });
   const zonePerformance = Array.from(zpMap.values()).filter(z => z.target > 0 || z.tff > 0);
 
-  // Fallback for avg_attendance if view is empty 
-  const totalExecsCount = totalExecs || 1;
-  const attendancePct = Math.round((attArr.length / totalExecsCount) * 100);
+  // Fallback for avg_attendance if the view is empty. The roster counts only role 'executive' while
+  // attArr counts every attendance row, so on a client whose field staff hold another role this
+  // ratio exceeds 1 — hence the cap below, and the 0 when there is no roster to divide by at all.
+  const totalExecsCount = totalExecs || 0;
+  const attendancePct = totalExecsCount > 0 ? Math.round((attArr.length / totalExecsCount) * 100) : 0;
 
   const kpisData = {
     total_tff: totalEngagements,
@@ -880,8 +883,10 @@ export const getDashboardInit = asyncHandler<AuthRequest>(async (req, res) => {
   const sevenDaysAgo = isoDate(new Date(Date.now() - 6 * 86400000));
 
   // 1. Definition of all queries
-  let attInitQuery = supabaseAdmin.from('attendance').select('status, is_regularised, checkout_at, checkin_at').eq('org_id', user.org_id).eq('date', today);
-  let execInitQuery = supabaseAdmin.from('users').select('id', { count: 'exact', head: true }).eq('org_id', user.org_id).eq('role', 'executive').eq('is_active', true);
+  let attInitQuery = supabaseAdmin.from('attendance').select('user_id, status, is_regularised, checkout_at, checkin_at').eq('org_id', user.org_id).eq('date', today);
+  // The roster comes back as IDS, not a bare count: "absent" is the roster members with no
+  // attendance row, which cannot be worked out from two totals. See the headcount note below.
+  let execInitQuery = supabaseAdmin.from('users').select('id').eq('org_id', user.org_id).eq('role', 'executive').eq('is_active', true);
   let kpisInitQuery = supabaseAdmin.from('v_daily_kpis').select('*').eq('org_id', user.org_id).eq('date', today);
   let grievanceInitQuery = supabaseAdmin.from('grievances').select('id', { count: 'exact', head: true }).eq('org_id', user.org_id).eq('status', 'submitted');
   let weekSubsInitQuery = supabaseAdmin.from('form_submissions').select('submitted_at').eq('org_id', user.org_id).gte('submitted_at', `${sevenDaysAgo}T00:00:00+05:30`);
@@ -912,8 +917,15 @@ export const getDashboardInit = asyncHandler<AuthRequest>(async (req, res) => {
   ]);
 
   const att = attRes.data || [];
-  const totalExecs = execRes.count || 0;
   const kpisView = kpiRes.data;
+
+  // Who the Attendance card is counting (see lib/attendanceHeadcount): people, not two totals
+  // subtracted from each other — which is how "Absent: -13" reached the card.
+  const headcountOf = attendanceHeadcount(
+    ((execRes.data ?? []) as Array<{ id: string }>).map((u) => u.id),
+    att.map((a: any) => a.user_id),
+  );
+  const totalExecs = headcountOf.headcount;
   const openGrievances = griRes.count || 0;
   const weekSubs = weekRes.data || [];
 
@@ -923,7 +935,7 @@ export const getDashboardInit = asyncHandler<AuthRequest>(async (req, res) => {
     present: att.filter(a => (a.status === 'checked_in' || a.status === 'present') && !a.checkout_at).length,
     on_break: att.filter(a => a.status === 'on_break').length,
     checked_out: att.filter(a => a.checkout_at).length,
-    absent: totalExecs - att.length,
+    absent: headcountOf.absent,
     regularised: att.filter(a => a.is_regularised).length,
     on_leave: att.filter(a => a.status === 'on_leave').length,
     // Footer of the dashboard's Attendance card: today's first check-in, and how many came in after 10:00 am IST.
@@ -951,7 +963,9 @@ export const getDashboardInit = asyncHandler<AuthRequest>(async (req, res) => {
     attendance: attSummary,
     kpis: {
       total_tff: weekSubs.filter(s => isoDate(toIST(new Date(s.submitted_at))) === today).length,
-      avg_attendance: kpisView?.avg_attendance || Math.round((att.length / (totalExecs || 1)) * 100),
+      // Over the same headcount the card uses, and capped: an empty roster used to divide by 1 and
+      // report 1300% for 13 check-ins.
+      avg_attendance: kpisView?.avg_attendance ?? attendancePercent(headcountOf.attended, headcountOf.headcount),
       open_grievances: openGrievances
     },
     weekly: { days: weeklyDays, total_tff: weekSubs.length }
