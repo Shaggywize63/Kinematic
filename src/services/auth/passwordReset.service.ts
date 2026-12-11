@@ -20,6 +20,35 @@
 import { supabase, supabaseAdmin } from '../../lib/supabase';
 import { sendEmail } from '../crm/emails.service';
 import { logger } from '../../lib/logger';
+import { resolveProjectForEmailAsync, runWithProject } from '../../lib/projects';
+
+/**
+ * Pin the whole reset flow to the project that actually owns the email.
+ *
+ * `/auth/forgot-password` and `/auth/reset-password` are PUBLIC: no project
+ * header, no bearer token. `withProject` therefore falls through to
+ * `fallbackProjectKey()`, which in production is ALWAYS the Tata `default`
+ * project — so every reset, for every tenant, asked Tata's GoTrue. For a
+ * Kinematic-tenant user that answers "User with this email not found",
+ * `requestReset` swallows it for anti-enumeration, and the caller still gets
+ * "a reset link has been sent". No email, no error, nothing for the user to
+ * act on. Logged 114 times in a fortnight before this was fixed.
+ *
+ * The same miss broke the second half: a token minted by one tenant, verified
+ * against another, reads as "Token has expired or is invalid" — which is what
+ * users saw after an ADMIN-triggered reset, because that path runs
+ * authenticated (project resolved from the bearer token) and so did deliver
+ * the email, while the public link they clicked landed on Tata.
+ *
+ * This is the same resolver the login flow uses, so reset now routes exactly
+ * like login: if an account can sign in, it can reset. An unknown email still
+ * resolves to the default project and still fails silently, so the
+ * anti-enumeration guarantee is unchanged.
+ */
+function withEmailProject<T>(email: string, fn: (project: string) => Promise<T>): Promise<T> {
+  return resolveProjectForEmailAsync(email)
+    .then((project) => runWithProject(project, () => fn(project)));
+}
 
 // Visible sender for every password-reset email. Defaults to
 // `noreply@kinematic.app` — the domain Resend has verified and that every
@@ -143,8 +172,28 @@ function composeBody(webLink: string, appLink: string): { html: string; text: st
 export async function requestReset(email: string): Promise<void> {
   const cleaned = email.trim().toLowerCase();
   if (!cleaned) return;
+  return withEmailProject(cleaned, (project) => requestResetIn(cleaned, project));
+}
 
+/** The body of requestReset, running with the owning project already pinned. */
+async function requestResetIn(cleaned: string, project: string): Promise<void> {
   try {
+    // org_id is a NOT-NULL column on crm_email_logs. For a pre-login
+    // password reset we don't have one; resolve the user's org_id by
+    // looking it up. If the email doesn't map to a user we still want
+    // to record the attempt for audit, so we fall back to the zero
+    // UUID which the dashboard filters out by default.
+    //
+    // Looked up BEFORE minting the link, because whether a profile row exists
+    // is what separates "this address isn't ours" (expected, info) from "a real
+    // account asked and we failed" (a fault, warn). Logging both at info is how
+    // a tenant-wide outage stayed invisible in the logs for two weeks.
+    const { data: userRow } = await supabaseAdmin
+      .from('users')
+      .select('id, org_id')
+      .ilike('email', cleaned)
+      .maybeSingle();
+
     // generateLink({type:'recovery'}) stores a recovery token on
     // auth.users + returns both the hashed link and the plaintext OTP
     // we embed in our email. Supabase returns 422 for unknown emails;
@@ -154,7 +203,12 @@ export async function requestReset(email: string): Promise<void> {
       email: cleaned,
     });
     if (error || !data?.properties?.email_otp) {
-      logger.info(`[passwordReset] recovery link not generated for ${cleaned}: ${error?.message || 'no otp'}`);
+      const why = error?.message || 'no otp';
+      const msg = `[passwordReset] recovery link not generated for ${cleaned} on project '${project}': ${why}`;
+      // A profile row in this project means the account is real and this is a
+      // genuine failure — the user is waiting for an email that will not come.
+      if (userRow) logger.warn(`${msg} — PROFILE EXISTS, so this account cannot reset`);
+      else logger.info(msg);
       return;
     }
 
@@ -162,17 +216,6 @@ export async function requestReset(email: string): Promise<void> {
     const webLink = buildWebLink(token, cleaned);
     const appLink = buildAppLink(token, cleaned);
     const body = composeBody(webLink, appLink);
-
-    // org_id is a NOT-NULL column on crm_email_logs. For a pre-login
-    // password reset we don't have one; resolve the user's org_id by
-    // looking it up. If the email doesn't map to a user we still want
-    // to record the attempt for audit, so we fall back to the zero
-    // UUID which the dashboard filters out by default.
-    const { data: userRow } = await supabaseAdmin
-      .from('users')
-      .select('id, org_id')
-      .ilike('email', cleaned)
-      .maybeSingle();
 
     await sendEmail({
       org_id: (userRow?.org_id as string | undefined) || '00000000-0000-0000-0000-000000000000',
@@ -228,7 +271,20 @@ export async function verifyAndReset(
   if (!newPassword || newPassword.length < 6) {
     return { success: false, error: 'Password must be at least 6 characters' };
   }
+  // A recovery token is only valid against the GoTrue that minted it. This
+  // route is public, so without pinning the project the token is checked
+  // against the fallback tenant and a perfectly good link reads as
+  // "Token has expired or is invalid" — which is exactly what users hit after
+  // an admin-triggered reset, since that path mints on the right tenant.
+  return withEmailProject(cleanedEmail, () =>
+    verifyAndResetIn(cleanedEmail, cleanedToken, newPassword));
+}
 
+async function verifyAndResetIn(
+  cleanedEmail: string,
+  cleanedToken: string,
+  newPassword: string,
+): Promise<VerifyAndResetResult> {
   // Step 1 — verify the recovery OTP. This both validates the token
   // and consumes it (subsequent calls with the same token 400 out).
   const { data: verify, error: verifyErr } = await supabase.auth.verifyOtp({

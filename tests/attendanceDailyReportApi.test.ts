@@ -111,7 +111,7 @@ describe('GET /attendance/daily-report', () => {
     expect(res.body.data).toEqual({
       date: istDateOf(Date.now()),
       user: { id: REP, name: 'Asha', employee_id: 'EF-001', role: 'field_executive' },
-      shift: { attendance_id: null, checkin_at: null, checkout_at: null, total_hours: null, in_progress: false },
+      shift: { attendance_id: null, checkin_at: null, checkout_at: null, total_hours: null, in_progress: false, checkin_lat: null, checkin_lng: null, checkout_lat: null, checkout_lng: null },
       transport: { mode: null, label: null },
       travel: { total_km: 0, method: 'none', legs: [] },
       visits: [], halts: [],
@@ -140,7 +140,7 @@ describe('GET /attendance/daily-report', () => {
     expect(Object.keys(d)).toEqual(['date', 'user', 'shift', 'transport', 'travel', 'visits', 'halts', 'route', 'summary', 'remarks']);
     expect(d.date).toBe(DATE);
     expect(d.user).toEqual({ id: REP, name: 'Asha', employee_id: 'EF-001', role: 'field_executive' });
-    expect(d.shift).toEqual({ attendance_id: 'att-1', checkin_at: ist('09:30'), checkout_at: ist('18:00'), total_hours: 8.5, in_progress: false });
+    expect(d.shift).toEqual({ attendance_id: 'att-1', checkin_at: ist('09:30'), checkout_at: ist('18:00'), total_hours: 8.5, in_progress: false, checkin_lat: 13, checkin_lng: 80.2, checkout_lat: 13, checkout_lng: 80.2 });
     expect(d.transport).toEqual({ mode: 'public_transport', label: 'Public transport' });
     expect(d.travel.method).toBe('straight_line');   // the halt and the visit split the day into 3 legs, each with a single mid fix → straight line
     expect(d.travel.legs).toHaveLength(3);            // check-in → halt, halt → visit, visit → check-out
