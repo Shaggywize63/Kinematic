@@ -132,7 +132,7 @@ describe('an empty day', () => {
     expect(r).toEqual({
       date: DATE,
       user: ME,
-      shift: { attendance_id: null, checkin_at: null, checkout_at: null, total_hours: null, in_progress: false },
+      shift: { attendance_id: null, checkin_at: null, checkout_at: null, total_hours: null, in_progress: false, checkin_lat: null, checkin_lng: null, checkout_lat: null, checkout_lng: null },
       transport: { mode: null, label: null },
       travel: { total_km: 0, method: 'none', legs: [] },
       visits: [],
@@ -150,7 +150,7 @@ describe('an empty day', () => {
   it('emptyDailyReport is the same answer without any fetcher', () => {
     expect(emptyDailyReport(DATE, ME, NOW_AFTER)).toEqual({
       date: DATE, user: ME,
-      shift: { attendance_id: null, checkin_at: null, checkout_at: null, total_hours: null, in_progress: false },
+      shift: { attendance_id: null, checkin_at: null, checkout_at: null, total_hours: null, in_progress: false, checkin_lat: null, checkin_lng: null, checkout_lat: null, checkout_lng: null },
       transport: { mode: null, label: null },
       travel: { total_km: 0, method: 'none', legs: [] },
       visits: [], halts: [], route: { points: [], thinned: false },
@@ -162,7 +162,8 @@ describe('an empty day', () => {
   it('a row with no check-in (leave placeholder) keeps its id but has no shift, travel or route', async () => {
     const { asFetchers } = fetchersFor(att({ id: 'att-leave', status: 'on_leave', checkin_at: null, checkout_at: null, total_hours: null }));
     const r = await getDailyReport(asFetchers, { userId: USER, date: DATE, user: ME, nowMs: NOW_AFTER });
-    expect(r.shift).toEqual({ attendance_id: 'att-leave', checkin_at: null, checkout_at: null, total_hours: null, in_progress: false });
+    // No check-in time, so no check-in location either, even though the placeholder row carries coordinates.
+    expect(r.shift).toEqual({ attendance_id: 'att-leave', checkin_at: null, checkout_at: null, total_hours: null, in_progress: false, checkin_lat: null, checkin_lng: null, checkout_lat: null, checkout_lng: null });
     expect(r.travel).toEqual({ total_km: 0, method: 'none', legs: [] });
     expect(r.route.points).toEqual([]);
   });
@@ -176,7 +177,8 @@ describe('an open shift', () => {
   it('is in progress, has no check-out, hours run to now, the last leg ends at "now" and the route has no check-out point', async () => {
     const { f, asFetchers } = fetchersFor(open, [], trail);
     const r = await getDailyReport(asFetchers, { userId: USER, date: DATE, user: ME, nowMs: now });
-    expect(r.shift).toEqual({ attendance_id: 'att-1', checkin_at: t('09:30'), checkout_at: null, total_hours: 2.5, in_progress: true });
+    // The check-in is located; the check-out has not happened yet, so it is not.
+    expect(r.shift).toEqual({ attendance_id: 'att-1', checkin_at: t('09:30'), checkout_at: null, total_hours: 2.5, in_progress: true, checkin_lat: 13, checkin_lng: 80.2, checkout_lat: null, checkout_lng: null });
     expect(r.travel.legs[r.travel.legs.length - 1].to.kind).toBe('now');
     expect(f.trail).toHaveBeenCalledWith(USER, t('09:30'), new Date(now).toISOString());
     // check-in point + the 7 fixes; no check-out point yet
@@ -212,7 +214,8 @@ describe('a day with visits and halts', () => {
     expect(r.summary.total_km).toBe(travel.total_km);
     expect(r.travel.total_km).toBeGreaterThan(0);
 
-    expect(r.shift).toEqual({ attendance_id: 'att-1', checkin_at: t('09:30'), checkout_at: t('18:00'), total_hours: 8.5, in_progress: false });
+    // Both punches located, straight off the attendance row.
+    expect(r.shift).toEqual({ attendance_id: 'att-1', checkin_at: t('09:30'), checkout_at: t('18:00'), total_hours: 8.5, in_progress: false, checkin_lat: 13, checkin_lng: 80.2, checkout_lat: 13, checkout_lng: 80.2 });
     expect(r.transport).toEqual({ mode: 'own_bike', label: 'Own Bike' });
 
     // visits: arrival / departure / minutes / where, earliest first (they were fetched out of order)
@@ -429,7 +432,12 @@ import type { DailyReport } from '../src/services/dailyReport.service';
 
 const reportWithPoints = (): DailyReport => ({
   date: DATE, user: ME,
-  shift: { attendance_id: 'a1', checkin_at: t('09:30'), checkout_at: t('18:00'), total_hours: 8.5, in_progress: false },
+  shift: {
+    attendance_id: 'a1', checkin_at: t('09:30'), checkout_at: t('18:00'), total_hours: 8.5, in_progress: false,
+    // The punches sit at their own coordinates — deliberately NOT the same cells as the legs, so the
+    // test shows they are collected and named in their own right rather than riding on a leg end.
+    checkin_lat: 22.6901, checkin_lng: 88.3901, checkout_lat: 22.7602, checkout_lng: 88.3602,
+  },
   transport: { mode: null, label: null },
   travel: { total_km: 1, method: 'gps_trail', legs: [
     { index: 0, km: 1, method: 'gps_trail',
@@ -443,26 +451,58 @@ const reportWithPoints = (): DailyReport => ({
 });
 
 describe('reportPlacePoints / stampPlaceNames', () => {
-  it('collects every shown point: both leg ends, the halt and the visit', () => {
+  it('collects every shown point: both punches, both leg ends, the halt and the visit', () => {
     const pts = reportPlacePoints(reportWithPoints());
     expect(pts).toEqual([
+      // The punches lead: they are the timeline's first and last rows.
+      { lat: 22.6901, lng: 88.3901 }, { lat: 22.7602, lng: 88.3602 },
       { lat: 22.6955, lng: 88.3937 }, { lat: 22.7541, lng: 88.3714 },
       { lat: 22.6955, lng: 88.3938 }, { lat: 22.7006, lng: 88.3816 },
     ]);
   });
 
+  it('collects the punches on a day with NO travel legs — the case that had no names at all', () => {
+    // A rep who checked in and out at the same place, or whose GPS trail never arrived, has no legs.
+    // The old code inferred the two locations from the first/last leg, so this day showed none.
+    const r = reportWithPoints();
+    r.travel = { total_km: 0, method: 'none', legs: [] };
+    r.visits = [];
+    r.halts = [];
+    expect(reportPlacePoints(r)).toEqual([
+      { lat: 22.6901, lng: 88.3901 }, { lat: 22.7602, lng: 88.3602 },
+    ]);
+  });
+
+  it('omits a punch with no fix rather than naming Null Island', () => {
+    const r = reportWithPoints();
+    r.shift.checkin_lat = null;
+    r.shift.checkin_lng = null;
+    expect(reportPlacePoints(r)[0]).toEqual({ lat: 22.7602, lng: 88.3602 });
+  });
+
   it('stamps each point with its resolved name and leaves an unresolved one unset', () => {
     const r = reportWithPoints();
     const names: Record<string, string> = {
+      '22.6901,88.3901': 'Gate 2, Sodepur Depot',
+      '22.7602,88.3602': 'Barrackpore Trunk Road',
       '22.6955,88.3937': 'Welfare Association, Sodepur, Panihati',
       '22.7541,88.3714': 'Jogen Roy Road, Barrackpore',
       '22.7006,88.3816': 'Sodepur Station Road',
       // 22.6955,88.3938 (the halt) deliberately omitted -> stays unset
     };
     stampPlaceNames(r, (lat, lng) => names[`${lat.toFixed(4)},${lng.toFixed(4)}`] ?? null);
+    expect(r.shift.checkin_place).toBe('Gate 2, Sodepur Depot');
+    expect(r.shift.checkout_place).toBe('Barrackpore Trunk Road');
     expect(r.travel.legs[0].from.place).toBe('Welfare Association, Sodepur, Panihati');
     expect(r.travel.legs[0].to.place).toBe('Jogen Roy Road, Barrackpore');
     expect(r.visits[0].place).toBe('Sodepur Station Road');
     expect(r.halts[0].place).toBeUndefined();
+  });
+
+  it('leaves a punch place unset when the geocoder could not name it', () => {
+    const r = reportWithPoints();
+    stampPlaceNames(r, () => null);
+    expect(r.shift.checkin_place).toBeUndefined();
+    expect(r.shift.checkout_place).toBeUndefined();
   });
 });

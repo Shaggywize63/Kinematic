@@ -24,6 +24,7 @@ import {
 } from './travel.service';
 import type { Halt } from './haltDetection';
 import type { TravelRemark } from './travelRemark.service';
+import { toLatLng } from './formVisit.service';
 
 /** Most points `route.points` carries. */
 export const ROUTE_MAX_POINTS = 600;
@@ -68,6 +69,22 @@ export interface DailyReport {
     checkout_at: string | null;
     total_hours: number | null;
     in_progress: boolean;
+    /**
+     * Where the two punches happened, straight off the attendance row, with the server-resolved
+     * place name for each.
+     *
+     * These used to be absent, and the dashboard inferred the check-in / check-out location from
+     * the FIRST and LAST travel leg's endpoint — which only works on a day that has legs. A rep who
+     * checked in and out at the same place, or whose GPS trail never came through, got a timeline
+     * whose first and last rows showed no location at all, and therefore no place name. The punch
+     * coordinates are always on the attendance row, so the report should simply carry them.
+     */
+    checkin_lat: number | null;
+    checkin_lng: number | null;
+    checkin_place?: string | null;
+    checkout_lat: number | null;
+    checkout_lng: number | null;
+    checkout_place?: string | null;
   };
   transport: { mode: string | null; label: string | null };
   travel: { total_km: number; method: DayTravel['method']; legs: TravelLeg[] };
@@ -160,6 +177,11 @@ export function buildDailyReport(input: BuildDailyReportInput): DailyReport {
   const mode = hasShift ? storedTransportMode(input.attendance) : null;
   const label = mode ? (input.modeLabel ? input.modeLabel(mode) : labelForTransportMode(mode)) : null;
   const route = thinRoute(path);
+  // Each punch's location counts only when that punch actually happened. A leave placeholder row can
+  // carry stale coordinates with no checkin_at, and an open shift has coordinates for a check-out
+  // that has not occurred — reporting either would invent a location for an event with no time.
+  const punchIn = travel.started_at ? toLatLng(input.attendance?.checkin_lat, input.attendance?.checkin_lng) : null;
+  const punchOut = travel.ended_at ? toLatLng(input.attendance?.checkout_lat, input.attendance?.checkout_lng) : null;
   const visits: DailyReportVisit[] = travel.stops.map((s) => ({
     submission_id: s.submission_id, label: s.label, customer_name: s.customer_name, arrival_at: s.check_in_at, departure_at: s.check_out_at,
     minutes: s.minutes, lat: s.lat, lng: s.lng,
@@ -173,6 +195,12 @@ export function buildDailyReport(input: BuildDailyReportInput): DailyReport {
       checkout_at: travel.ended_at,
       total_hours: hasShift ? shiftTotalHours(input.attendance, travel, input.nowMs) : null,
       in_progress: travel.in_progress,
+      // Straight off the attendance row, so the timeline's first and last rows have a location even
+      // on a day with no travel legs to infer one from. toLatLng drops the (0,0) "no fix" placeholder.
+      checkin_lat: punchIn ? punchIn.lat : null,
+      checkin_lng: punchIn ? punchIn.lng : null,
+      checkout_lat: punchOut ? punchOut.lat : null,
+      checkout_lng: punchOut ? punchOut.lng : null,
     },
     transport: { mode, label },
     travel: { total_km: travel.total_km, method: travel.method, legs: travel.legs },
@@ -199,6 +227,10 @@ export function reportPlacePoints(report: DailyReport): Array<{ lat: number; lng
   const add = (lat: number | null | undefined, lng: number | null | undefined) => {
     if (typeof lat === 'number' && typeof lng === 'number') pts.push({ lat, lng });
   };
+  // The two punches first: they are the timeline's first and last rows, so they are the names a
+  // reader notices missing. They were left out while `shift` carried no coordinates.
+  add(report.shift.checkin_lat, report.shift.checkin_lng);
+  add(report.shift.checkout_lat, report.shift.checkout_lng);
   for (const l of report.travel.legs) { add(l.from?.lat, l.from?.lng); add(l.to?.lat, l.to?.lng); }
   for (const h of report.halts) add(h.lat, h.lng);
   for (const v of report.visits) add(v.lat, v.lng);
@@ -217,6 +249,16 @@ export function stampPlaceNames(report: DailyReport, nameAt: (lat: number, lng: 
       if (n) o.place = n;
     }
   };
+  // The punches are not `{lat, lng, place}` objects but flat fields on `shift`, so they are stamped
+  // by hand rather than through `set`.
+  for (const which of ['checkin', 'checkout'] as const) {
+    const lat = report.shift[`${which}_lat`];
+    const lng = report.shift[`${which}_lng`];
+    if (typeof lat === 'number' && typeof lng === 'number') {
+      const n = nameAt(lat, lng);
+      if (n) report.shift[`${which}_place`] = n;
+    }
+  }
   for (const l of report.travel.legs) { set(l.from); set(l.to); }
   for (const h of report.halts) set(h);
   for (const v of report.visits) set(v);
