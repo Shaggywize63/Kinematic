@@ -13,7 +13,7 @@ import * as dedup from './dedup.service';
 import * as assignment from './assignment.service';
 import * as automations from './automations.service';
 import { validateAndStampCustomFields } from './customFields.service';
-import { assertValidLeadStatus, disqualifiedStatesFor } from './leadStatuses';
+import { assertValidLeadStatus, resolveCreateStatus, disqualifiedStatesFor } from './leadStatuses';
 import { isMinor } from '../../lib/age';
 import { logger } from '../../lib/logger';
 import { allocateLeadRef, normalizeLeadRef, LEAD_TYPES } from '../../lib/leadRef';
@@ -170,6 +170,16 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
       }
     }
   }
+
+  // Resolve the create-time status BEFORE validating/inserting it: every
+  // frontend ships the historical default "new", but a tenant whose custom
+  // stages omit "new" (e.g. Aadinath starts at "new_lead") would 400 on that
+  // default. resolveCreateStatus snaps an absent/"new" status to the client's
+  // first open stage when its set lacks "new"; any other value is untouched.
+  // No-op for tenants without a custom set and for sets that include "new".
+  payload.status = (await resolveCreateStatus(
+    org_id, payload.client_id ?? null, payload.status as string | undefined,
+  )) as typeof payload.status;
 
   // Validate status against the client's configured set (or the built-in
   // create whitelist when no custom statuses are configured). Zod only checks

@@ -21,6 +21,7 @@ jest.mock('../src/lib/supabase', () => {
 const { __mock } = require('../src/lib/supabase') as { __mock: ReturnType<typeof createSupabaseMock> };
 import {
   assertValidLeadStatus,
+  resolveCreateStatus,
   parseLeadStatuses,
   disqualifiedStatesFor,
 } from '../src/services/crm/leadStatuses';
@@ -98,5 +99,59 @@ describe('assertValidLeadStatus / disqualifiedStatesFor — custom set', () => {
     const set = await disqualifiedStatesFor(ORG, C);
     expect(set.has('not_interested')).toBe(true);
     expect(set.has('lost')).toBe(false);
+  });
+});
+
+describe('resolveCreateStatus — snaps the "new" default to a custom first stage', () => {
+  // A tenant (e.g. Aadinath) whose first stage is "new_lead" with no "new"
+  // in the set. Frontends ship "new" as the create default → must resolve to
+  // the first OPEN stage, not 400.
+  const NO_NEW = {
+    config: {
+      lead_statuses: [
+        { value: 'new_lead', position: 1, is_open: true },
+        { value: 'contacted', position: 2, is_open: true },
+        { value: 'won', position: 6, is_won: true },
+        { value: 'lost', position: 7, is_lost: true },
+      ],
+    },
+  };
+
+  it('maps "new" to the first open stage when the custom set lacks "new"', async () => {
+    const C = '66666666-6666-6666-6666-666666666666';
+    __mock.setDefault('crm_settings', { data: NO_NEW });
+    await expect(resolveCreateStatus(ORG, C, 'new')).resolves.toBe('new_lead');
+  });
+
+  it('maps an absent status to the first open stage too', async () => {
+    const C = '77777777-7777-7777-7777-777777777777';
+    __mock.setDefault('crm_settings', { data: NO_NEW });
+    await expect(resolveCreateStatus(ORG, C, undefined)).resolves.toBe('new_lead');
+    await expect(resolveCreateStatus(ORG, C, null)).resolves.toBe('new_lead');
+  });
+
+  it('leaves "new" untouched when the custom set includes it', async () => {
+    const C = '88888888-8888-8888-8888-888888888888';
+    const WITH_NEW = { config: { lead_statuses: [
+      { value: 'new', position: 1, is_open: true },
+      { value: 'contacted', position: 2, is_open: true },
+    ] } };
+    __mock.setDefault('crm_settings', { data: WITH_NEW });
+    await expect(resolveCreateStatus(ORG, C, 'new')).resolves.toBe('new');
+  });
+
+  it('is a no-op for a tenant without a custom set (built-in fallback)', async () => {
+    const C = '99999999-9999-9999-9999-999999999999';
+    __mock.setDefault('crm_settings', { data: { config: {} } });
+    await expect(resolveCreateStatus(ORG, C, 'new')).resolves.toBe('new');
+    await expect(resolveCreateStatus(ORG, C, undefined)).resolves.toBeUndefined();
+  });
+
+  it('never rewrites a non-"new" value — a genuinely bad status still reaches validation', async () => {
+    const C = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    __mock.setDefault('crm_settings', { data: NO_NEW });
+    // "working" isn't in NO_NEW, but it isn't the "new" sentinel either, so it
+    // passes through unchanged for assertValidLeadStatus to reject.
+    await expect(resolveCreateStatus(ORG, C, 'working')).resolves.toBe('working');
   });
 });
