@@ -115,6 +115,18 @@ export interface TeamReportRow {
   visit_minutes: number;
   halts: number;
   halt_minutes: number;
+  /**
+   * Where each punch happened, with the server-resolved name. The team row used to carry times,
+   * hours and counts but no location at all, so the team table and its CSV could say someone
+   * travelled 29.8 km without saying where from or to — the one question a day's summary is read
+   * for. Same rule as the single report: a punch counts only when it has a time.
+   */
+  checkin_lat: number | null;
+  checkin_lng: number | null;
+  checkin_place?: string | null;
+  checkout_lat: number | null;
+  checkout_lng: number | null;
+  checkout_place?: string | null;
 }
 
 // ── pieces ────────────────────────────────────────────────────────────────
@@ -264,6 +276,34 @@ export function stampPlaceNames(report: DailyReport, nameAt: (lat: number, lng: 
   for (const v of report.visits) set(v);
 }
 
+/** Every coordinate the TEAM table shows: each member's two punches. */
+export function teamPlacePoints(rows: ReadonlyArray<TeamReportRow>): Array<{ lat: number; lng: number }> {
+  const pts: Array<{ lat: number; lng: number }> = [];
+  for (const r of rows) {
+    if (typeof r.checkin_lat === 'number' && typeof r.checkin_lng === 'number') pts.push({ lat: r.checkin_lat, lng: r.checkin_lng });
+    if (typeof r.checkout_lat === 'number' && typeof r.checkout_lng === 'number') pts.push({ lat: r.checkout_lat, lng: r.checkout_lng });
+  }
+  return pts;
+}
+
+/**
+ * Stamp each team row's punches with their resolved names (mutates `rows`). A whole team's day is
+ * at most two points per person and they repeat heavily — a depot, a branch office — so after the
+ * ~11 m cell de-duplication in placeNames.store this is a handful of lookups, nearly all cache hits.
+ */
+export function stampTeamPlaceNames(rows: TeamReportRow[], nameAt: (lat: number, lng: number) => string | null): void {
+  for (const r of rows) {
+    for (const which of ['checkin', 'checkout'] as const) {
+      const lat = r[`${which}_lat`];
+      const lng = r[`${which}_lng`];
+      if (typeof lat === 'number' && typeof lng === 'number') {
+        const n = nameAt(lat, lng);
+        if (n) r[`${which}_place`] = n;
+      }
+    }
+  }
+}
+
 /** The report of a day with nothing to report (no database reads). */
 export function emptyDailyReport(date: string, user: ReportUser, nowMs: number = Date.now()): DailyReport {
   const computation = computeDayTravel({ date, userId: user.id, attendance: null, visits: [], trail: [], nowMs });
@@ -358,12 +398,18 @@ export async function getTeamReport(
   const rows = await mapWithConcurrency(withShift, p.concurrency ?? TEAM_REPORT_CONCURRENCY, async (m): Promise<TeamReportRow> => {
     const travel = await getDayTravel(preloaded, { userId: m.user_id, date: p.date, nowMs, minHaltMinutes: p.minHaltMinutes });
     const mode = storedTransportMode(m.attendance);
+    const punchIn = travel.started_at ? toLatLng(m.attendance?.checkin_lat, m.attendance?.checkin_lng) : null;
+    const punchOut = travel.ended_at ? toLatLng(m.attendance?.checkout_lat, m.attendance?.checkout_lng) : null;
     return {
       user_id: m.user_id,
       name: m.name,
       employee_id: m.employee_id,
       checkin_at: travel.started_at,
       checkout_at: travel.ended_at,
+      checkin_lat: punchIn ? punchIn.lat : null,
+      checkin_lng: punchIn ? punchIn.lng : null,
+      checkout_lat: punchOut ? punchOut.lat : null,
+      checkout_lng: punchOut ? punchOut.lng : null,
       total_hours: shiftTotalHours(m.attendance, travel, nowMs),
       mode,
       label: mode ? (p.modeLabel ? p.modeLabel(m.user_id, mode) : labelForTransportMode(mode)) : null,

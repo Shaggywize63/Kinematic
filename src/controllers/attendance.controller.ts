@@ -24,7 +24,7 @@ import { dayTravel, dbTravelFetchers } from '../services/travel.store';
 import { clampMinHaltMinutes } from '../services/haltDetection';
 import {
   emptyDailyReport, getDailyReport as assembleDailyReport, getTeamReport, TEAM_REPORT_MAX_USERS,
-  reportPlacePoints, stampPlaceNames,
+  reportPlacePoints, stampPlaceNames, teamPlacePoints, stampTeamPlaceNames,
   type ReportUser, type TeamReportMember,
 } from '../services/dailyReport.service';
 import { resolvePlaceNames, placeCell } from '../services/placeNames.store';
@@ -1257,5 +1257,17 @@ export const getDailyReportTeam = asyncHandler<AuthRequest>(async (req, res) => 
     date, nowMs, minHaltMinutes,
     modeLabel: (userId) => labelOf.get(userId) ?? null,
   });
+
+  // Name both punches of every member, the same way and from the same cache as the single-person
+  // report, so the team table and its CSV say WHERE each day started and ended rather than only how
+  // far it went. Two points per person, heavily repeated (one depot serves a whole team), so this is
+  // a few lookups at most. Best-effort: an unnamed punch keeps its coordinates.
+  try {
+    const names = await resolvePlaceNames(teamPlacePoints(rows));
+    if (names.size) stampTeamPlaceNames(rows, (lat, lng) => names.get(placeCell(lat, lng)) ?? null);
+  } catch (e) {
+    logger.warn(`[daily-report/team] place-name resolution skipped for ${date}: ${(e as Error)?.message || e}`);
+  }
+
   ok(res, { date, rows });
 });

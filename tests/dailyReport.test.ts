@@ -324,6 +324,8 @@ describe('getTeamReport', () => {
       checkin_at: t('09:30'), checkout_at: t('18:00'), total_hours: 8.5,
       mode: 'public_transport', label: 'Public transport',
       total_km: single.travel.total_km, visits: 1, visit_minutes: 20, halts: 1, halt_minutes: 30,
+      // Where the day started and ended, so the team table can say where, not only how far.
+      checkin_lat: 13, checkin_lng: 80.2, checkout_lat: 13, checkout_lng: 80.2,
     }]);
     expect(rows[0]).toMatchObject({ visits: single.summary.visits, visit_minutes: single.summary.visit_minutes, halts: single.summary.halts, halt_minutes: single.summary.halt_minutes });
   });
@@ -497,6 +499,36 @@ describe('reportPlacePoints / stampPlaceNames', () => {
     expect(r.travel.legs[0].to.place).toBe('Jogen Roy Road, Barrackpore');
     expect(r.visits[0].place).toBe('Sodepur Station Road');
     expect(r.halts[0].place).toBeUndefined();
+  });
+
+  it('collects and names both punches of every TEAM row', async () => {
+    // The team table and its CSV carried times, hours and counts but no location at all, so a day's
+    // summary could report 29.8 km travelled without saying where from or to.
+    const { teamPlacePoints, stampTeamPlaceNames } = await import('../src/services/dailyReport.service');
+    const rows = [
+      { user_id: 'u1', name: 'Asha', employee_id: null, checkin_at: t('09:30'), checkout_at: t('18:00'),
+        total_hours: 8.5, mode: null, label: null, total_km: 1, visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0,
+        checkin_lat: 22.6901, checkin_lng: 88.3901, checkout_lat: 22.7602, checkout_lng: 88.3602 },
+      // Still on shift: a check-in to locate, no check-out yet.
+      { user_id: 'u2', name: 'Bala', employee_id: null, checkin_at: t('09:40'), checkout_at: null,
+        total_hours: null, mode: null, label: null, total_km: 0, visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0,
+        checkin_lat: 22.6901, checkin_lng: 88.3901, checkout_lat: null, checkout_lng: null },
+    ];
+
+    // Three points, not four — Bala has no check-out — and the shared depot repeats.
+    expect(teamPlacePoints(rows)).toEqual([
+      { lat: 22.6901, lng: 88.3901 }, { lat: 22.7602, lng: 88.3602 }, { lat: 22.6901, lng: 88.3901 },
+    ]);
+
+    const names: Record<string, string> = {
+      '22.6901,88.3901': 'Gate 2, Sodepur Depot',
+      '22.7602,88.3602': 'Barrackpore Trunk Road',
+    };
+    stampTeamPlaceNames(rows, (lat, lng) => names[`${lat.toFixed(4)},${lng.toFixed(4)}`] ?? null);
+    expect(rows[0].checkin_place).toBe('Gate 2, Sodepur Depot');
+    expect(rows[0].checkout_place).toBe('Barrackpore Trunk Road');
+    expect(rows[1].checkin_place).toBe('Gate 2, Sodepur Depot');   // same depot, one name
+    expect(rows[1].checkout_place).toBeUndefined();                 // hasn't checked out
   });
 
   it('leaves a punch place unset when the geocoder could not name it', () => {
