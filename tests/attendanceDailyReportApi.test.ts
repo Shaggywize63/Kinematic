@@ -310,7 +310,9 @@ describe('GET /attendance/daily-report/team', () => {
     expect(res.body.data.date).toBe(DATE);
     const rows = res.body.data.rows;
     expect(rows.map((r: any) => r.name)).toEqual(['Asha', 'Bala', 'Chitra']);
-    expect(Object.keys(rows[0])).toEqual(['user_id', 'name', 'employee_id', 'checkin_at', 'checkout_at', 'total_hours', 'mode', 'label', 'total_km', 'visits', 'visit_minutes', 'halts', 'halt_minutes']);
+    expect(Object.keys(rows[0])).toEqual(['user_id', 'name', 'employee_id', 'checkin_at', 'checkout_at',
+      'checkin_lat', 'checkin_lng', 'checkout_lat', 'checkout_lng',
+      'total_hours', 'mode', 'label', 'total_km', 'visits', 'visit_minutes', 'halts', 'halt_minutes']);
     expect(rows[0]).toMatchObject({
       user_id: REP, name: 'Asha', employee_id: 'EF-001', checkin_at: ist('09:30'), checkout_at: ist('18:00'), total_hours: 8.5,
       mode: null, label: null, visits: 1, visit_minutes: 20, halts: 1, halt_minutes: 30,
