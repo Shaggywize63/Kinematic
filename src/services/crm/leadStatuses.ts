@@ -132,6 +132,41 @@ export async function assertValidLeadStatus(
 }
 
 /**
+ * The status a NEW lead should actually be created with.
+ *
+ * Every frontend (web, iOS, Android, walk-in capture) ships the historical
+ * default slug `new` as its resting value. A tenant that renamed its first
+ * stage in Settings → Lead Stages (e.g. Aadinath, whose first open stage is
+ * `new_lead`, with no `new` in the set) would then get a 400
+ * "Invalid lead status new for this client" on every default create — even
+ * though the user never chose an invalid status, the form default just didn't
+ * match the tenant's set.
+ *
+ * So when the provided status is absent or exactly the built-in default `new`,
+ * AND the client has a custom set that does NOT contain that value, fall back
+ * to the first OPEN (not won / lost) configured stage — else the first. This
+ * mirrors the client-side resolvers (web `leadStatuses[0]` snap, iOS/Android
+ * `resolvedStatus`) so behaviour is identical whichever layer resolves it, and
+ * is the single net that also covers paths whose UI never resolved (walk-in).
+ *
+ * Any OTHER value is returned untouched for assertValidLeadStatus to vet, so a
+ * genuinely bad status still 400s. No-op for tenants without a custom set and
+ * for custom sets that do include `new`, so Tata and every existing tenant are
+ * byte-for-byte unchanged.
+ */
+export async function resolveCreateStatus(
+  org_id: string,
+  client_id: string | null,
+  status: string | undefined | null,
+): Promise<string | undefined | null> {
+  if (status != null && status !== 'new') return status;
+  const custom = await loadClientLeadStatuses(org_id, client_id);
+  if (!custom || custom.some((s) => s.value === (status ?? 'new'))) return status;
+  const open = custom.find((s) => !s.is_won && !s.is_lost) ?? custom[0];
+  return open?.value ?? status;
+}
+
+/**
  * The set of statuses that count as "disqualified" (auto-stamp disqualified_at)
  * for a client — its `is_lost` statuses when a custom set is configured,
  * otherwise the built-in terminal states.
