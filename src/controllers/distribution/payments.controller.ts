@@ -10,9 +10,12 @@ import {
   loadOutletInvoiceBalances, openInvoices, allocateFifo, validateManualAllocations, type AllocationEntry, type InvoiceBalance,
 } from '../../services/distribution/collections.service';
 
+// Either an outlet (retail/beat model: the outlet pays its distributor) or a distributor alone
+// (dealer-direct model, e.g. Solar Seeds: the dealer IS the customer and pays the company).
 const paymentSchema = z.object({
-  outlet_id: z.string().uuid(),
-  distributor_id: z.string().uuid().optional(),
+  // nullish: an app that serializes nulls sends `"outlet_id": null` for a dealer payment.
+  outlet_id: z.string().uuid().nullish(),
+  distributor_id: z.string().uuid().nullish(),
   mode: z.enum(['cash', 'upi', 'cheque', 'credit_adjustment']),
   amount: z.number().positive().max(100000000),
   reference: z.string().optional(),
@@ -34,6 +37,9 @@ const paymentSchema = z.object({
   // (remainder stays on account). Ignored when applied_to_invoices is supplied.
   auto_allocate: z.boolean().optional(),
   gps: z.object({ lat: z.number(), lng: z.number() }).optional(),
+}).refine((d) => Boolean(d.outlet_id || d.distributor_id), {
+  message: 'An outlet or a dealer (distributor_id) is required',
+  path: ['outlet_id'],
 });
 
 export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
@@ -69,14 +75,29 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     return badRequest(res, 'upi_image_url must be a signed-upload URL we issued');
   }
 
+  const outletId = parsed.data.outlet_id ?? null;
+  // Dealer-direct: no outlet, the dealer is the payer. Invoices (and the outlet ledger) are
+  // outlet-keyed, so such a payment is always "on account" — there is nothing to allocate to.
+  const dealerDirect = !outletId;
+  if (dealerDirect && parsed.data.applied_to_invoices?.length) {
+    return badRequest(res, 'A dealer payment cannot be allocated to outlet invoices');
+  }
+
   // Resolve distributor_id from outlet if not provided.
-  let distributorId = parsed.data.distributor_id;
-  if (!distributorId) {
+  let distributorId = parsed.data.distributor_id ?? undefined;
+  if (!distributorId && outletId) {
     const { data: ext } = await supabaseAdmin.from('outlet_distribution_ext')
-      .select('assigned_distributor_id').eq('outlet_id', parsed.data.outlet_id).maybeSingle();
+      .select('assigned_distributor_id').eq('outlet_id', outletId).maybeSingle();
     distributorId = ext?.assigned_distributor_id || undefined;
   }
   if (!distributorId) return badRequest(res, 'No distributor for this outlet');
+  if (dealerDirect) {
+    // The dealer must be this org's, and the rep's own client's when the rep is client-bound.
+    let dq = supabaseAdmin.from('distributors').select('id').eq('id', distributorId).eq('org_id', user.org_id);
+    if (user.client_id) dq = dq.eq('client_id', user.client_id);
+    const { data: dealer } = await dq.maybeSingle();
+    if (!dealer) return notFound(res, 'Dealer not found');
+  }
 
   // Salesman daily collection cap. Field reps are `field_executive` on some
   // tenants and `executive` on others — both count.
@@ -114,10 +135,10 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
   // blocked by the idempotency key.
   let applied: AllocationEntry[] = [];
   const manual = parsed.data.applied_to_invoices;
-  if ((manual && manual.length > 0) || parsed.data.auto_allocate) {
+  if (outletId && ((manual && manual.length > 0) || parsed.data.auto_allocate)) {
     let balances: InvoiceBalance[];
     try {
-      balances = await loadOutletInvoiceBalances(user.org_id, parsed.data.outlet_id);
+      balances = await loadOutletInvoiceBalances(user.org_id, outletId);
     } catch (e: any) {
       return badRequest(res, `Could not load invoice balances: ${e.message}`);
     }
@@ -134,7 +155,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     org_id: user.org_id,
     client_id: user.client_id ?? null,
     payment_no: payNo || `PAY-${Date.now()}`,
-    outlet_id: parsed.data.outlet_id,
+    outlet_id: outletId,
     distributor_id: distributorId,
     salesman_id: user.id,
     mode: parsed.data.mode,
@@ -157,12 +178,14 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     return badRequest(res, error.message);
   }
 
-  // Ledger CR (only when cleared; cheques wait until clearance).
-  if (payment.status === 'cleared') {
+  // Ledger CR (only when cleared; cheques wait until clearance). The ledger is the OUTLET's
+  // running balance, so a dealer-direct payment (no outlet) has no row there — like a
+  // dealer-direct order; the dealer's books are kept in Tally, which gets the receipt.
+  if (payment.status === 'cleared' && outletId) {
     await supabaseAdmin.rpc('post_ledger_entry', {
       p_org: user.org_id,
       p_client: user.client_id ?? null,
-      p_outlet: parsed.data.outlet_id,
+      p_outlet: outletId,
       p_distributor: distributorId,
       p_entry_type: 'payment',
       p_ref_table: 'payments',
@@ -196,8 +219,9 @@ export const updateStatus = asyncHandler(async (req: AuthRequest, res: Response)
   const { data: after, error } = await supabaseAdmin.from('payments').update(updates).eq('id', req.params.id).eq('org_id', user.org_id).select().single();
   if (error) return badRequest(res, error.message);
 
-  // Ledger only on clearance (CR) — bounces just update status.
-  if (parsed.data.status === 'cleared') {
+  // Ledger only on clearance (CR) — bounces just update status. Dealer-direct payments
+  // (no outlet) have no outlet ledger to post to.
+  if (parsed.data.status === 'cleared' && before.outlet_id) {
     await supabaseAdmin.rpc('post_ledger_entry', {
       p_org: user.org_id,
       p_client: user.client_id ?? null,

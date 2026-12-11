@@ -28,12 +28,19 @@ const distributorSchema = z.object({
   is_active: z.boolean().optional(),
 });
 
+/** Search name, code, legal name, GSTIN and city. Characters that are PostgREST filter syntax are
+ *  stripped so a typed comma or bracket can never change the filter. */
+export function dealerSearchTerm(raw: unknown): string {
+  return String(raw ?? '').trim().replace(/[%,()*\\:"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+function dealerSearchFilter(q: string): string {
+  return ['name', 'code', 'legal_name', 'gstin'].map(c => `${c}.ilike.*${q}*`).concat(`address->>city.ilike.*${q}*`).join(',');
+}
+
 export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, getDemoDistributors());
-  // Search name, code, legal name, GSTIN and city. Characters that are PostgREST filter syntax are
-  // stripped so a typed comma or bracket can never change the filter.
-  const q = String(req.query.q ?? '').trim().replace(/[%,()*\\:"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const q = dealerSearchTerm(req.query.q);
   const isActive = req.query.is_active as string | undefined;
   // PostgREST returns at most 1,000 rows per request, so the full dealer book (Solar Seeds has
   // ~1,300 after importing its Tally ledgers) is read page by page.
@@ -41,7 +48,7 @@ export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
   const rows: unknown[] = [];
   for (let from = 0; from < 50_000; from += PAGE) {
     let qb = supabaseAdmin.from('distributors').select('*').eq('org_id', user.org_id).order('name').order('id');
-    if (q) qb = qb.or(['name', 'code', 'legal_name', 'gstin'].map(c => `${c}.ilike.*${q}*`).concat(`address->>city.ilike.*${q}*`).join(','));
+    if (q) qb = qb.or(dealerSearchFilter(q));
     if (isActive === 'true') qb = qb.eq('is_active', true);
     if (isActive === 'false') qb = qb.eq('is_active', false);
     const { data, error } = await qb.range(from, from + PAGE - 1);
@@ -88,18 +95,28 @@ async function dealersVisibleToAllReps(clientId: string | null | undefined): Pro
 export const myDistributors = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, getDemoDistributors());
-  let q = supabaseAdmin.from('distributors').select('*')
-    .eq('org_id', user.org_id).eq('is_active', true);
-  if (await dealersVisibleToAllReps(user.client_id)) {
-    // Unassigned model: every rep sees the client's whole dealer book. Still hard-scoped to
-    // the rep's OWN client, so this can never reach past their tenant.
-    if (user.client_id) q = q.eq('client_id', user.client_id);
-  } else {
-    q = q.eq('salesman_id', user.id);
+  const allReps = await dealersVisibleToAllReps(user.client_id);
+  const search = dealerSearchTerm(req.query.q ?? req.query.search);
+  // Paged: PostgREST stops at 1,000 rows, and a whole-book client has more dealers than that.
+  const PAGE = 1000;
+  const rows: unknown[] = [];
+  for (let from = 0; from < 50_000; from += PAGE) {
+    let q = supabaseAdmin.from('distributors').select('*')
+      .eq('org_id', user.org_id).eq('is_active', true);
+    if (allReps) {
+      // Unassigned model: every rep sees the client's whole dealer book. Still hard-scoped to
+      // the rep's OWN client, so this can never reach past their tenant.
+      if (user.client_id) q = q.eq('client_id', user.client_id);
+    } else {
+      q = q.eq('salesman_id', user.id);
+    }
+    if (search) q = q.or(dealerSearchFilter(search));
+    const { data, error } = await q.order('name').order('id').range(from, from + PAGE - 1);
+    if (error) return badRequest(res, error.message);
+    rows.push(...(data ?? []));
+    if (!data || data.length < PAGE) break;
   }
-  const { data, error } = await q.order('name');
-  if (error) return badRequest(res, error.message);
-  ok(res, data);
+  ok(res, rows);
 });
 
 export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
