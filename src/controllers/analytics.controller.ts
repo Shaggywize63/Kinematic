@@ -11,10 +11,11 @@ import { logger } from '../lib/logger';
 import { countUnreadAllowed, isNotificationEnabled } from '../services/notificationPolicy';
 import { computeAttendanceFacts } from '../lib/attendanceFacts';
 import { clientHasFlag } from '../lib/clientFlags';
+import { getClientId } from '../lib/tenancy';
 import { UNKNOWN_STORE_FALLBACK, buildFeedTitle, customerNamesBySubmission } from '../services/activityFeedTitle.service';
 import { DEMO_ORG_ID, isDemo, getMockSummary, getMockTrends, getMockFeed, getMockHeatmap, getMockLocations, getMockAttendanceToday, getMockCityPerformance, getMockOutletCoverage, getMockMobileHome, getMockBroadcasts, getMockLearningMaterials } from '../utils/demoData';
 import { buildCityResolver, groupAssignedCities } from '../services/analytics/cityAttribution';
-import { isTrackedOnLiveMap, isOnAttendanceBoard } from '../lib/fieldForce';
+import { isTrackedOnLiveMap, isOnAttendanceBoard, designationOf, dataScopeOf } from '../lib/fieldForce';
 import { attendanceHeadcount, attendancePercent } from '../lib/attendanceHeadcount';
 
 /* ─────────────────────────────────────────────────────────────
@@ -540,12 +541,20 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
   // Head who runs their own visits — wants them on the live map too. Off by
   // default, so every other tenant keeps the field-reps-only map this page has
   // always shown. The platform master (`super_admin`) is never tracked either way.
-  const includeManagers = await clientHasFlag(user.client_id, 'live_tracking_includes_managers');
+  //
+  // Keyed off the EFFECTIVE client (JWT's client_id, else the X-Client-Id the
+  // dashboard's client picker sends), not `user.client_id` alone. A platform
+  // super_admin has no client_id, so `clientHasFlag(null, …)` is always false:
+  // viewing an opted-in tenant through the picker silently fell back to the
+  // field-reps-only map, which is why KOF showed 10 of its 21 seats to a
+  // platform viewer while a tenant login saw them all.
+  const trackingClientId = getClientId(req);
+  const includeManagers = await clientHasFlag(trackingClientId, 'live_tracking_includes_managers');
   const restrictedRoles = includeManagers ? ['super_admin'] : ['admin', 'super_admin'];
   
   let execQuery = supabaseAdmin
     .from('users')
-    .select('id, name, employee_id, role, org_role_id, org_role:org_roles!org_role_id(data_scope), battery_percentage, device_model, device_brand, os_version, last_latitude, last_longitude, last_location_updated_at, location_status, location_precise, location_status_updated_at, zone_id, zones!zone_id(name, city, meeting_lat, meeting_lng)')
+    .select('id, name, employee_id, role, org_role_id, org_role:org_roles!org_role_id(name, data_scope), battery_percentage, device_model, device_brand, os_version, last_latitude, last_longitude, last_location_updated_at, location_status, location_precise, location_status_updated_at, zone_id, zones!zone_id(name, city, meeting_lat, meeting_lng)')
     .eq('org_id', user.org_id)
     // Deactivated / soft-deleted reps must never appear on the live map — a
     // stale last-known fix would otherwise keep an ex-employee as a dot.
@@ -639,6 +648,13 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
       name: fe.name, 
       employee_id: fe.employee_id,
       role: fe.role,
+      // The designation and its data_scope, so the dashboard can tell a field
+      // rep from a supervisor in a hierarchy-RBAC tenant. Without these the
+      // payload carried only the preset role — `sub_admin` for every KOF seat
+      // — so the map had no way to split reps from the supervisors over them
+      // and put all of them in one bucket.
+      designation: designationOf(fe) ?? null,
+      data_scope: dataScopeOf(fe) ?? null,
       battery_percentage: fe.battery_percentage,
       device_model: fe.device_model || null,
       device_brand: fe.device_brand || null,
@@ -682,6 +698,10 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
 
   return ok(res, {
     date: today,
+    // Whether this set includes the manager/office tier. The dashboard mirrors
+    // the same rule when it decides which tiers to draw, so one flag governs
+    // both ends instead of the page keeping a second, cruder guess.
+    includes_managers: includeManagers,
     summary: { total: locations.length, active, checked_out: out, absent, flagged },
     locations,
   });
@@ -703,7 +723,10 @@ export const getAttendanceToday = asyncHandler<AuthRequest>(async (req, res) => 
   // With `live_tracking_includes_managers` on, the board matches the live map
   // (supervisors included); with it off it stays the narrow field-rep set, so
   // no existing tenant's board changes.
-  const attIncludeManagers = await clientHasFlag(user.client_id, 'live_tracking_includes_managers');
+  // Effective client, as in getLiveLocations above: a platform viewer has no
+  // client_id of their own, and the board must not narrow just because the
+  // tenant was reached through the client picker.
+  const attIncludeManagers = await clientHasFlag(getClientId(req), 'live_tracking_includes_managers');
   let execQuery = supabaseAdmin
     .from('users')
     .select('id, name, employee_id, zone_id, role, org_role:org_roles!org_role_id(name, data_scope), zones!zone_id(name)')
