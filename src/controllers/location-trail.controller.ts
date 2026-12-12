@@ -16,9 +16,9 @@
  */
 import { Response } from 'express';
 import { supabaseAdmin } from '../lib/supabase';
-import { collapseDuplicatePings, dropUntrustworthyPings } from '../lib/trailThin';
+import { summarizeTrail } from '../lib/trailThin';
 import { AuthRequest } from '../types';
-import { asyncHandler, AppError, sendSuccess } from '../utils';
+import { asyncHandler, AppError } from '../utils';
 
 const DEFAULT_TYPES = ['HEARTBEAT', 'CHECK_IN', 'CHECK_OUT', 'FORM_SUBMIT'];
 
@@ -59,11 +59,17 @@ export const getUserLocationTrail = asyncHandler<AuthRequest>(async (req: AuthRe
 
   if (error) throw new AppError(500, error.message, 'DB_ERROR');
   // Two-stage tidy before the map draws (and road-snaps) the trail:
-  //  1. dropUntrustworthyPings — remove spoofed (is_mock), impossible-speed (is_suspect) and coarse
-  //     low-accuracy fixes. A device sending "approximate location" reports a km-scale radius, so the
+  //  1. drop untrustworthy fixes — spoofed (is_mock), impossible-speed (is_suspect) and coarse
+  //     low-accuracy ones. A device sending "approximate location" reports a km-scale radius, so the
   //     raw points wander across the city and road-snapping invents a route through places the rep
   //     never visited. (This is what made Phoolchand Kori's trail show streets he wasn't on.)
-  //  2. collapseDuplicatePings — older Android builds stored the same fix many times a second; collapse
+  //  2. collapse duplicates — older Android builds stored the same fix many times a second; collapse
   //     those (and 0,0 "no fix" rows) so the map and the CSV show real pings, not thousands of copies.
-  sendSuccess(res, collapseDuplicatePings(dropUntrustworthyPings(data ?? [])), 'Location trail fetched');
+  //
+  // `meta` reports what was removed and why. An empty `data` used to be indistinguishable from "the
+  // rep never moved" — the map simply drew nothing — which is exactly how a rep whose phone was stuck
+  // on approximate location went unnoticed. `data` keeps its original array shape, so this is purely
+  // additive for existing callers.
+  const { points, meta } = summarizeTrail(data ?? []);
+  res.status(200).json({ success: true, message: 'Location trail fetched', data: points, meta });
 });

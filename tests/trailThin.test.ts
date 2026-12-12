@@ -11,7 +11,7 @@ jest.mock('../src/lib/supabase', () => {
   return { supabaseAdmin: m.client, supabase: m.client, getUserClient: () => m.client };
 });
 
-import { collapseDuplicatePings, dropUntrustworthyPings, isUntrustworthyFix, TRAIL_ACCURACY_LIMIT_M } from '../src/lib/trailThin';
+import { collapseDuplicatePings, dropUntrustworthyPings, isUntrustworthyFix, summarizeTrail, TRAIL_ACCURACY_LIMIT_M } from '../src/lib/trailThin';
 import { getUserLocationTrail } from '../src/controllers/location-trail.controller';
 
 const supa = () => (global as any).__supa;
@@ -174,5 +174,121 @@ describe('GET /users/:id/location-trail', () => {
     await fetchTrail();
     const eqs = supa().chainsFor('work_activity')[0].eqs;
     expect(eqs).toMatchObject({ org_id: 'org-1', user_id: 'u-harisha' });
+  });
+});
+
+describe('summarizeTrail — says WHY a trail came back empty', () => {
+  it('reports coarse_location when every fix is a km-scale "approximate location" radius', () => {
+    // The real Phoolchand Kori shape: a day of heartbeats, every one 4.6-5.2 km accurate.
+    const rows = [
+      { ...hb(0, 19.114, 72.927), accuracy_m: 4632 },
+      { ...hb(600, 19.120, 72.930), accuracy_m: 5213 },
+      { ...hb(1200, 19.100, 72.940), accuracy_m: 4890 },
+    ];
+    const { points, meta } = summarizeTrail(rows);
+    expect(points).toHaveLength(0);
+    expect(meta.empty_reason).toBe('coarse_location');
+    expect(meta.total).toBe(3);
+    expect(meta.kept).toBe(0);
+    expect(meta.dropped.coarse).toBe(3);
+    expect(meta.coarse_accuracy_m).toEqual({ min: 4632, max: 5213 });
+    expect(meta.accuracy_limit_m).toBe(TRAIL_ACCURACY_LIMIT_M);
+  });
+
+  it('reports no_pings when the day has no rows at all', () => {
+    const { points, meta } = summarizeTrail([]);
+    expect(points).toHaveLength(0);
+    expect(meta.empty_reason).toBe('no_pings');
+    expect(meta.total).toBe(0);
+    expect(meta.coarse_accuracy_m).toBeNull();
+  });
+
+  it('leaves empty_reason null when the trail has drawable points', () => {
+    const rows = [
+      { ...hb(0, 12.73, 75.95), accuracy_m: 20 },
+      { ...hb(600, 12.74, 75.96), accuracy_m: 30 },
+      { ...hb(1200, 19.11, 72.92), accuracy_m: 5000 }, // one coarse ping among good ones
+    ];
+    const { points, meta } = summarizeTrail(rows);
+    expect(points).toHaveLength(2);
+    expect(meta.empty_reason).toBeNull();
+    expect(meta.kept).toBe(2);
+    expect(meta.dropped.coarse).toBe(1);
+    // Still reports the coarse spread, so the UI can warn about partial loss.
+    expect(meta.coarse_accuracy_m).toEqual({ min: 5000, max: 5000 });
+  });
+
+  it('counts collapsed duplicates and "no fix" rows separately', () => {
+    const rows = [...Array.from({ length: 40 }, () => hb(0)), hb(5, 0, 0)];
+    const { points, meta } = summarizeTrail(rows);
+    expect(points).toHaveLength(1);
+    expect(meta.dropped.no_fix).toBe(1);
+    expect(meta.dropped.duplicate).toBe(39);
+    expect(meta.dropped.coarse).toBe(0);
+    expect(meta.total).toBe(41);
+  });
+
+  it('reports mock_location when spoofed / teleport pings dominate', () => {
+    const rows = [
+      { ...hb(0, 28.70, 77.10), is_mock: true, accuracy_m: 10 },
+      { ...hb(60, 28.71, 77.11), is_mock: true, accuracy_m: 10 },
+      { ...hb(120, 1.0, 1.0), is_suspect: true, accuracy_m: 10 },
+    ];
+    const { meta } = summarizeTrail(rows);
+    expect(meta.empty_reason).toBe('mock_location');
+    expect(meta.dropped.mock).toBe(2);
+    expect(meta.dropped.suspect).toBe(1);
+  });
+
+  it('draws exactly what the old two-stage tidy drew (no behaviour change to the trail itself)', () => {
+    const rows = [
+      hb(0, 12.73, 75.95, 'CHECK_IN'),
+      { ...hb(60, 19.11, 72.92), accuracy_m: 4631 },
+      { ...hb(120, 18.90, 72.81), accuracy_m: 20 },
+      ...Array.from({ length: 10 }, () => ({ ...hb(130, 18.90, 72.81), accuracy_m: 20 })),
+    ];
+    expect(summarizeTrail(rows).points)
+      .toEqual(collapseDuplicatePings(dropUntrustworthyPings(rows)));
+  });
+
+  it('does not mutate its input', () => {
+    const rows = [{ ...hb(0, 19.11, 72.92), accuracy_m: 4632 }];
+    const copy = JSON.parse(JSON.stringify(rows));
+    summarizeTrail(rows);
+    expect(rows).toEqual(copy);
+  });
+});
+
+describe('GET /users/:id/location-trail — meta explains a blank map', () => {
+  const fetchTrail = () => new Promise<any>((resolve, reject) => {
+    const res: any = { status: () => res, json: (b: unknown) => { resolve(b); return res; } };
+    (getUserLocationTrail as any)(
+      { user: { id: 'admin-1', org_id: 'org-1' }, params: { id: 'u-phoolchand' }, query: { date: '2026-12-12' } }, res, (e: unknown) => reject(e));
+  });
+
+  beforeEach(() => supa().reset());
+
+  it('returns data plus a meta naming the coarse-location cause', async () => {
+    supa().setDefault('work_activity', { data: [
+      { ...hb(0, 19.114, 72.927), accuracy_m: 4632 },
+      { ...hb(600, 19.120, 72.930), accuracy_m: 5213 },
+    ] });
+    const body = await fetchTrail();
+    expect(body.success).toBe(true);
+    expect(body.data).toEqual([]);                       // nothing drawable, as before
+    expect(body.meta.empty_reason).toBe('coarse_location');
+    expect(body.meta.dropped.coarse).toBe(2);
+    expect(body.meta.coarse_accuracy_m).toEqual({ min: 4632, max: 5213 });
+  });
+
+  it('keeps the data array shape for existing callers on a healthy trail', async () => {
+    supa().setDefault('work_activity', { data: [
+      { ...hb(0, 12.73, 75.95), accuracy_m: 20 },
+      { ...hb(600, 12.74, 75.96), accuracy_m: 25 },
+    ] });
+    const body = await fetchTrail();
+    expect(Array.isArray(body.data)).toBe(true);
+    expect(body.data).toHaveLength(2);
+    expect(body.meta.empty_reason).toBeNull();
   });
 });

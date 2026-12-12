@@ -72,3 +72,97 @@ export function collapseDuplicatePings<T extends TrailRow>(rows: T[]): T[] {
   }
   return out;
 }
+
+/** Why a trail came back with no drawable points, when we can name a single dominant cause. */
+export type TrailEmptyReason = 'no_pings' | 'coarse_location' | 'mock_location' | 'no_fix';
+
+export interface TrailMeta {
+  /** Raw pings read for the day before any tidying. */
+  total: number;
+  /** Points actually returned (what the map draws). */
+  kept: number;
+  dropped: {
+    mock: number;
+    suspect: number;
+    /** Fixes coarser than TRAIL_ACCURACY_LIMIT_M — "approximate location" devices. */
+    coarse: number;
+    /** Repeated identical heartbeats collapsed into one per window. */
+    duplicate: number;
+    /** Null/0,0 coordinates — "no fix", not a position. */
+    no_fix: number;
+  };
+  /** Accuracy spread (metres) of the pings dropped as coarse, so the UI can say "±5 km". */
+  coarse_accuracy_m: { min: number; max: number } | null;
+  /** Set only when `kept` is 0, naming the dominant cause so the UI can explain the blank map. */
+  empty_reason: TrailEmptyReason | null;
+  /** The threshold applied, so the UI never hard-codes it. */
+  accuracy_limit_m: number;
+}
+
+/** True for a row whose coordinates can't be plotted at all (null, non-finite, or 0,0). */
+function hasNoFix(r: TrailRow): boolean {
+  const lat = Number(r.lat);
+  const lng = Number(r.lng);
+  return r.lat == null || r.lng == null || !Number.isFinite(lat) || !Number.isFinite(lng) || isNullIsland(lat, lng);
+}
+
+/**
+ * The same two-stage tidy the Live Trailing endpoint applies, but it also reports WHAT it removed.
+ *
+ * A trail that comes back empty is otherwise indistinguishable from "the rep never moved": the map
+ * just draws nothing. That cost a day of debugging when a rep's iPhone was set to "approximate
+ * location" and every one of his fixes carried a 4-8 km radius, so all of them were (correctly)
+ * discarded. The counts here let the dashboard say which it is instead of showing a blank map.
+ */
+export function summarizeTrail<T extends TrailRow>(rows: T[]): { points: T[]; meta: TrailMeta } {
+  const dropped = { mock: 0, suspect: 0, coarse: 0, duplicate: 0, no_fix: 0 };
+  const coarse: number[] = [];
+  const trusted: T[] = [];
+
+  for (const r of rows) {
+    if (r.is_mock === true) { dropped.mock++; continue; }
+    if (r.is_suspect === true) { dropped.suspect++; continue; }
+    const acc = r.accuracy_m == null ? null : Number(r.accuracy_m);
+    if (acc != null && Number.isFinite(acc) && acc > TRAIL_ACCURACY_LIMIT_M) {
+      dropped.coarse++;
+      coarse.push(acc);
+      continue;
+    }
+    trusted.push(r);
+  }
+
+  // Stage 2 reuses collapseDuplicatePings so the drawn trail is byte-for-byte what it was before.
+  // It removes exactly two things, so the split is derivable rather than re-implemented here.
+  const points = collapseDuplicatePings(trusted);
+  dropped.no_fix = trusted.filter(hasNoFix).length;
+  dropped.duplicate = Math.max(0, trusted.length - dropped.no_fix - points.length);
+
+  let empty_reason: TrailEmptyReason | null = null;
+  if (points.length === 0) {
+    if (rows.length === 0) empty_reason = 'no_pings';
+    else {
+      // Name the single biggest reason the day produced nothing drawable.
+      const ranked: Array<[TrailEmptyReason, number]> = [
+        ['coarse_location', dropped.coarse],
+        ['mock_location', dropped.mock + dropped.suspect],
+        ['no_fix', dropped.no_fix],
+      ];
+      ranked.sort((a, b) => b[1] - a[1]);
+      empty_reason = ranked[0][1] > 0 ? ranked[0][0] : 'no_pings';
+    }
+  }
+
+  return {
+    points,
+    meta: {
+      total: rows.length,
+      kept: points.length,
+      dropped,
+      coarse_accuracy_m: coarse.length
+        ? { min: Math.round(Math.min(...coarse)), max: Math.round(Math.max(...coarse)) }
+        : null,
+      empty_reason,
+      accuracy_limit_m: TRAIL_ACCURACY_LIMIT_M,
+    },
+  };
+}
