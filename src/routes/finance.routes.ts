@@ -317,6 +317,12 @@ router.get('/reports/projection', asyncHandler(async (req: Request, res: Respons
   res.json({ success: true, data: await projectionSvc.projection(scopeOf(req), req.query) });
 }));
 router.get('/reports/dashboard', asyncHandler(async (req: Request, res: Response) => res.json(await reports.dashboard(scopeOf(req), req.query))));
+// Profit & Loss (actuals): revenue − expenses by month / quarter / year. Master-admin only, like the
+// projection — it's the owner's whole-company P&L and ties to the growth plan and valuation.
+router.get('/reports/pnl', asyncHandler(async (req: Request, res: Response) => {
+  if (!isMasterCaller(req as AuthRequest)) throw new AppError(403, 'This report is not available for your account', 'FORBIDDEN');
+  res.json({ success: true, data: await reports.pnl(scopeOf(req), req.query) });
+}));
 router.get('/reports/:name', asyncHandler(async (req: Request, res: Response) => {
   const fn = reports.REPORTS[req.params.name] ?? expensesSvc.EXPENSE_REPORTS[req.params.name];
   if (!fn) throw new AppError(404, 'Unknown report', 'NOT_FOUND');
