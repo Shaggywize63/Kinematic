@@ -3,6 +3,7 @@ import { supabaseAdmin } from '../lib/supabase';
 import { currentProjectKey, verifyProjectToken, adminClientFor } from '../lib/projects';
 import { AuthRequest, UserRole } from '../types';
 import { DEMO_ORG_ID, DEMO_USER_ID, isDemo } from '../utils/demoData';
+import { verifyDemoSession, legacyDemoEnabled } from '../lib/demoSession';
 import { unauthorized, forbidden } from '../utils/response';
 import { logger } from '../lib/logger';
 import { resolveEntitlements } from '../lib/entitlements';
@@ -44,8 +45,8 @@ export const MASTER_ADMIN_EMAIL = 's@kinematicapp.com';
 // In non-production it stays on for developer convenience.
 // NOTE for ops: if the live customer-facing demo login relies on this in prod,
 // set DEMO_MODE=on on the production server — otherwise demo login is rejected.
-const DEMO_MODE_ENABLED =
-  process.env.NODE_ENV !== 'production' || process.env.DEMO_MODE === 'on';
+// DEMO_MODE=signed keeps only the signed, expiring demo sessions (see lib/demoSession).
+const DEMO_MODE_ENABLED = legacyDemoEnabled();
 
 // Permissions/role payload applied to the demo account. Kept identical to
 // the placeholder-token branch below so the two paths produce equivalent
@@ -533,8 +534,10 @@ async function authenticate(req: AuthRequest, res: Response, next: NextFunction)
   const token = authHeader.split(' ')[1].replace(/['"]+/g, '').trim();
 
   // --- DEMO TOKEN BYPASS ---
-  if (DEMO_MODE_ENABLED && token === 'demo-token-jwt-placeholder') {
-    logger.warn(`[Auth] Demo token accepted (demo mode enabled) from ${req.ip}`);
+  // A signed, expiring demo session (lib/demoSession) or, while DEMO_MODE=on, the legacy fixed token.
+  const isLegacyDemo = DEMO_MODE_ENABLED && token === 'demo-token-jwt-placeholder';
+  if (isLegacyDemo || verifyDemoSession(token)) {
+    if (isLegacyDemo) logger.warn(`[Auth] Legacy fixed demo token accepted from ${req.ip} (deprecated: use /auth/demo-session)`);
     req.user = {
       id: DEMO_USER_ID,
       org_id: DEMO_ORG_ID,

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import { supabase, supabaseAdmin, getUserClient } from '../lib/supabase';
 import { AuthRequest } from '../types';
+import { mintDemoSession, demoSessionsEnabled } from '../lib/demoSession';
 import { ok, created, badRequest, unauthorized, forbidden, serverError, isDemo } from '../utils';
 import { asyncHandler } from '../utils/asyncHandler';
 import { logger } from '../lib/logger';
@@ -262,6 +263,39 @@ export const ssoComplete = asyncHandler<Request>(async (req, res) => {
   });
 });
 
+// The demo account's profile, shared by the demo branch of /login and /demo-session.
+const demoUser = () => ({
+  id: DEMO_USER_ID,
+  org_id: DEMO_ORG_ID,
+  client_id: null,
+  name: 'Demo Admin',
+  email: 'demo@kinematic.com',
+  role: 'super_admin',
+  is_active: true,
+  business_type: 'both',
+  permissions: [
+    'dashboard', 'analytics', 'users', 'attendance', 'zones', 'inventory',
+    'form_builder', 'reports', 'broadcast', 'broadcasts', 'grievances',
+    'wms', 'warehouse', 'clients', 'management', 'settings', 'skus', 'assets',
+    'crm', 'distribution', 'planograms', 'route_plans', 'visit_logs',
+    'campaigns', 'leaderboard', 'notifications', 'sos', 'candidates',
+    'learning', 'manpower', 'work_activity', 'audit', 'integrations',
+    'hr',
+    // FFM Reports hub — new module so the dashboard nav surfaces
+    // /dashboard/ffm-reports for the demo account.
+    'ffm_reports',
+  ]
+});
+
+// POST /api/v1/auth/demo-session
+// The public demo login: no credentials, a signed token that expires (DEMO_SESSION_TTL_S).
+// 404 when demo sessions are off, so the route reveals nothing in a production without DEMO_MODE.
+export const demoSession = asyncHandler<Request>(async (_req, res) => {
+  const session = demoSessionsEnabled() ? mintDemoSession() : null;
+  if (!session) return res.status(404).json({ success: false, error: 'Not found' });
+  return ok(res, { ...session, user: demoUser() });
+});
+
 // POST /api/v1/auth/login
 export const login = asyncHandler<Request>(async (req, res) => {
   const body = loginSchema.safeParse(req.body);
@@ -283,34 +317,15 @@ export const login = asyncHandler<Request>(async (req, res) => {
     (password === 'kinematic-demo-2024' || password === 'Demo@1234')
   ) {
     logger.info('Restoring Demo Admin access via bypass');
+    // Prefer a signed, expiring demo session; the fixed placeholder only while DEMO_MODE=on allows it.
+    const session = mintDemoSession();
     return ok(res, {
-      access_token: 'demo-token-jwt-placeholder',
+      access_token: session?.access_token ?? 'demo-token-jwt-placeholder',
       refresh_token: 'demo-refresh-token-placeholder',
-      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      expires_at: session?.expires_at ?? Math.floor(Date.now() / 1000) + 3600,
       // No session_id on demo — single-device enforcement skipped for the
       // shared demo account (multiple people demo at once).
-      user: {
-        id: DEMO_USER_ID,
-        org_id: DEMO_ORG_ID,
-        client_id: null,
-        name: 'Demo Admin',
-        email: 'demo@kinematic.com',
-        role: 'super_admin',
-        is_active: true,
-        business_type: 'both',
-        permissions: [
-          'dashboard', 'analytics', 'users', 'attendance', 'zones', 'inventory',
-          'form_builder', 'reports', 'broadcast', 'broadcasts', 'grievances',
-          'wms', 'warehouse', 'clients', 'management', 'settings', 'skus', 'assets',
-          'crm', 'distribution', 'planograms', 'route_plans', 'visit_logs',
-          'campaigns', 'leaderboard', 'notifications', 'sos', 'candidates',
-          'learning', 'manpower', 'work_activity', 'audit', 'integrations',
-          'hr',
-          // FFM Reports hub — new module so the dashboard nav surfaces
-          // /dashboard/ffm-reports for the demo account.
-          'ffm_reports',
-        ]
-      },
+      user: demoUser(),
     });
   }
 

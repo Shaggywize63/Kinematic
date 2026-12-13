@@ -169,6 +169,7 @@ router.get('/sso/providers', ctrl.ssoProviders);
 router.get('/sso/:provider/start', ctrl.ssoStart);
 router.post('/sso/:provider/complete', ctrl.ssoComplete);
 router.post('/login',   ctrl.login);
+router.post('/demo-session', ctrl.demoSession);
 // Self-service password reset — both public, no auth header. The
 // /auth catch-all in app.ts already exempts the whole /auth namespace
 // from requireAuth so no extra bypass is needed. Forgot endpoint is
