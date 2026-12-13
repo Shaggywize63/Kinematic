@@ -312,6 +312,25 @@ export const loginLimiter = rateLimit({
   },
 });
 
+// Same (IP, email) throttle for the OAuth/MCP sign-in form (POST /oauth/authorize),
+// which takes a password too. Separate counter from /auth/login; answers in plain
+// text because the caller is a browser form, not the app.
+export const oauthLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const ip = ipKey(req);
+    const email = String((req.body && req.body.email) || '').trim().toLowerCase().slice(0, 200);
+    return email ? `${ip}::${email}` : ip;
+  },
+  handler: (req, res, _next, options) => {
+    logger.warn(`[oauth-login-limit] HIT ${req.ip} ${(req.body && req.body.email) || '-'}`);
+    res.status(options.statusCode).type('text/plain').send('Too many sign-in attempts. Try again in 15 minutes.');
+  },
+});
+
 // ── 9. Password policy ──────────────────────────────────────────────────────
 // Lightweight VAPT-grade password validator used by user create / update /
 // reset flows. Returns `{ ok, reason }` so the controller can surface the

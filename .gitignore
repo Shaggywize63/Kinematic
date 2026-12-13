@@ -2,7 +2,6 @@ node_modules/
 dist/
 logs/
 .env
-package-lock.json
 check_users.ts
 .next/
 firebase_b64.txt
@@ -10,3 +9,6 @@ firebase_b64.txt
 service-account*.json
 *.pem
 *.p8
+
+# Local npm cache (was committed by mistake)
+.npm-cache/

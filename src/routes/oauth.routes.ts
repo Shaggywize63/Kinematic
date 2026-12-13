@@ -8,7 +8,7 @@
 
 import express, { Router } from 'express';
 import * as ctrl from '../controllers/oauth.controller';
-import { perRouteLimit } from '../middleware/security';
+import { perRouteLimit, oauthLoginLimiter } from '../middleware/security';
 
 const router = Router();
 const form = express.urlencoded({ extended: false });
@@ -20,7 +20,8 @@ router.post('/register', perRouteLimit({ windowMs: 60_000, max: 10 }), json, ctr
 
 // Login + consent screen.
 router.get('/authorize', ctrl.authorize);
-router.post('/authorize', perRouteLimit({ windowMs: 60_000, max: 20 }), form, ctrl.authorizeSubmit);
+// loginLimiter after the form parser so it keys on (IP, email) like /auth/login.
+router.post('/authorize', perRouteLimit({ windowMs: 60_000, max: 20 }), form, oauthLoginLimiter, ctrl.authorizeSubmit);
 
 // Token exchange + refresh, and revocation.
 router.post('/token', perRouteLimit({ windowMs: 60_000, max: 60 }), form, ctrl.token);

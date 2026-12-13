@@ -41,10 +41,10 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-/** Verify a PKCE code_verifier against the stored challenge (S256 or plain). */
+/** Verify a PKCE code_verifier against the stored challenge. Only S256 is accepted (OAuth 2.1; metadata advertises S256 only). */
 export function verifyPkce(verifier: string, challenge: string, method: string): boolean {
   if (!verifier || !challenge) return false;
-  if (method === 'plain') return safeEqual(verifier, challenge);
+  if (method !== 'S256') return false;
   // S256: base64url(SHA256(verifier)) === challenge
   const computed = crypto.createHash('sha256').update(verifier).digest('base64url');
   return safeEqual(computed, challenge);

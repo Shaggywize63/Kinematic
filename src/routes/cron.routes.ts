@@ -13,6 +13,7 @@
  * through a misconfigured deploy.
  */
 import { Router, Request, Response, NextFunction } from 'express';
+import { createHash, timingSafeEqual } from 'crypto';
 import { dispatchPendingPushes } from '../services/notifications.service';
 import { runRescoreAllLeads, isRescoreAllRunning } from '../services/crm/leads.service';
 import { dispatchDueAlerts } from '../services/crm/emailAlerts.service';
@@ -69,7 +70,9 @@ function requireEdgeSecret(req: Request, res: Response, next: NextFunction) {
     });
   }
   const auth = req.headers.authorization || '';
-  if (auth !== `Bearer ${secret}`) {
+  // Constant-time compare (hash both sides so unequal lengths don't throw or leak timing).
+  const digest = (v: string) => createHash('sha256').update(v).digest();
+  if (!timingSafeEqual(digest(auth), digest(`Bearer ${secret}`))) {
     return res.status(401).json({ success: false, error: 'Unauthorized', code: 'BAD_EDGE_SECRET' });
   }
   next();

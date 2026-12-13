@@ -24,10 +24,9 @@ jobs:
         with:
           node-version: '20'
 
-      # No package-lock.json is committed (it is gitignored), so `npm ci` is not
-      # usable here; `npm install` resolves the declared ranges.
+      # package-lock.json is committed, so install exactly what it pins.
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Typecheck & build (tsc)
         run: npm run build
@@ -43,7 +42,7 @@ jobs:
           node-version: '20'
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       # The Supabase client is mocked (data-layer tests) or bypassed via the
       # demo token (HTTP E2E), so no live Supabase is needed. setupEnv.ts fills
