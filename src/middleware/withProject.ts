@@ -2,6 +2,7 @@ import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../types';
 import { runWithProject, isKnownProject, fallbackProjectKey, resolveProjectForIntegrationAsync, resolveProjectForTokenAsync, resolveProjectForCaptureTokenAsync, resolveProjectForEmailTrackingTokenAsync, resolveProjectForTallyIntegrationAsync, resolveProjectForTallyPairingAsync, verifyProjectToken } from '../lib/projects';
 import { hashPairingCode, normalisePairingCode } from '../services/distribution/integrations/tally.onboarding';
+import { looksLikeDemoSession } from '../lib/demoSession';
 
 // Reads the X-Kinematic-Project header and runs the remainder of the request
 // inside that project's AsyncLocalStorage context, so supabase / supabaseAdmin
@@ -42,8 +43,8 @@ export async function withProject(req: AuthRequest, _res: Response, next: NextFu
   const token = (typeof auth === 'string' && auth.startsWith('Bearer '))
     ? auth.slice('Bearer '.length).replace(/['"]+/g, '').trim()
     : '';
-  // The demo placeholder isn't a real JWT — skip it and let it fall back.
-  if (token && token !== 'demo-token-jwt-placeholder') {
+  // Demo tokens (the placeholder, or a signed demo session) belong to no project — skip and fall back.
+  if (token && token !== 'demo-token-jwt-placeholder' && !looksLikeDemoSession(token)) {
     let headerTokenOk = false;
     if (project) {
       try { headerTokenOk = !!(await verifyProjectToken(project, token))?.payload?.sub; }
