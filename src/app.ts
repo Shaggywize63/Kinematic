@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { oauthStateSecret } from './lib/oauthState';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -464,7 +465,7 @@ app.get(`${V1}/integrations/google/callback`, async (req, res, next) => {
     const code  = String(req.query.code || '');
     const state = String(req.query.state || '');
     const err   = String(req.query.error || '');
-    const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.DATA_API_JWT_SECRET || 'dev-only-secret-replace-me';
+    const secret = oauthStateSecret();
     let payload: { uid: string; oid: string; pk?: string; kind: string; ret?: string } | null = null;
     if (state) { try { payload = jwt.verify(state, secret) as typeof payload; } catch { payload = null; } }
     const ret = payload && typeof payload.ret === 'string'
@@ -521,7 +522,7 @@ app.get(`${V1}/integrations/outlook/callback`, async (req, res, next) => {
     const code  = String(req.query.code || '');
     const state = String(req.query.state || '');
     const err   = String(req.query.error || '');
-    const secret = process.env.GOOGLE_OAUTH_STATE_SECRET || process.env.DATA_API_JWT_SECRET || 'dev-only-secret-replace-me';
+    const secret = oauthStateSecret();
     let payload: { uid: string; oid: string; pk?: string; kind: string; ret?: string } | null = null;
     if (state) { try { payload = jwt.verify(state, secret) as typeof payload; } catch { payload = null; } }
     const ret = payload && typeof payload.ret === 'string'

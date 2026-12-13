@@ -6,6 +6,7 @@
  * Google Calendar routes are declared BEFORE the /:id routes so that
  * "/google" / "/google/status" etc. don't accidentally match :id.
  */
+import { oauthStateSecret } from '../lib/oauthState';
 import { Router, Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import {
@@ -76,9 +77,7 @@ function reqUser(req: Request): { id: string; org_id: string } {
 }
 
 function stateSecret(): string {
-  return process.env.GOOGLE_OAUTH_STATE_SECRET
-      || process.env.DATA_API_JWT_SECRET
-      || 'dev-only-secret-replace-me';
+  return oauthStateSecret();
 }
 
 // Mobile parity (Phase 5): the iOS/Android apps have no `/dashboard/...` to

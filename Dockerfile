@@ -10,8 +10,8 @@
 # is a full fix — no self-hosted Realtime service required.
 FROM node:22-slim AS builder
 WORKDIR /app
-COPY package.json ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
@@ -22,11 +22,11 @@ ENV NODE_ENV=production
 WORKDIR /app
 RUN chown node:node /app
 USER node
-# Production dependencies only. sharp / @ffmpeg-installer fetch their
-# Linux binaries into node_modules during this install. No package-lock.json
-# is committed (it's gitignored), so use npm install to match the Railway build.
-COPY --chown=node:node package.json ./
-RUN npm install --omit=dev && npm cache clean --force
+# Production dependencies only, pinned by the committed package-lock.json
+# (npm ci fails if it and package.json disagree). The lockfile lists every
+# platform's sharp / @ffmpeg-installer binary, so amd64 and arm64 both resolve.
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
 # Compiled application
 COPY --chown=node:node --from=builder /app/dist ./dist
 # Static assets the app serves or reads at runtime: /embed.js (hosted lead form), /assets/planogram-refs

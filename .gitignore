@@ -2,7 +2,6 @@ node_modules/
 dist/
 logs/
 .env
-package-lock.json
 check_users.ts
 .next/
 firebase_b64.txt

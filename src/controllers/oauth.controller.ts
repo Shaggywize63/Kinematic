@@ -256,6 +256,9 @@ export const authorize = asyncHandler<Request>(async (req, res) => {
   if (!params.codeChallenge) {
     return redirectError(res, base, params.redirectUri, 'invalid_request', params.state, 'PKCE code_challenge is required');
   }
+  if (params.codeChallengeMethod !== 'S256') {
+    return redirectError(res, base, params.redirectUri, 'invalid_request', params.state, 'Only code_challenge_method=S256 is supported');
+  }
   const requested = parseScopes(params.scope);
   const allowed = new Set(client.allowed_scopes as OAuthScope[]);
   const scopes = requested.filter((s) => allowed.has(s));
