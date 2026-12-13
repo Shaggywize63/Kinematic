@@ -3,6 +3,7 @@ import { AppError } from '../../utils';
 import { FinanceScope, scoped } from './scope';
 import { round2 } from './money';
 import { getSettings } from './masters.service';
+import { loadLedger } from './expenses.service';
 
 const db = () => supabaseAdmin;
 const fail = (e: { message: string }) => new AppError(500, e.message, 'DB_ERROR');
@@ -258,6 +259,102 @@ export async function invoiceDetails(s: FinanceScope, query: Record<string, unkn
       { key: 'status', label: 'Status' }, { key: 'taxable', label: 'Taxable', type: 'money' }, { key: 'tax', label: 'Tax', type: 'money' }, { key: 'total', label: 'Total', type: 'money' },
       { key: 'paid', label: 'Paid', type: 'money' }, { key: 'balance', label: 'Balance', type: 'money' }],
     rows, totals: { date: 'Total', taxable: sum('taxable'), tax: sum('tax'), total: sum('total'), paid: sum('paid'), balance: sum('balance') }, meta: { from, to },
+  };
+}
+
+// ── Profit & Loss ─────────────────────────────────────────────────────────────
+// Actual P&L from the books: revenue = recognised invoices (ex-GST taxable value, since output GST is
+// a pass-through, not income); expenses = bills + approved field-expense claims at their real cost
+// (amount paid − reclaimable input GST / ITC, because non-claimable GST IS a cost). Net = revenue −
+// expenses. Bucketed by month or fiscal quarter within a fiscal year, or by the last three fiscal
+// years. Shares its revenue/expense basis with the Projection growth-plan P&L and the ARR valuation,
+// so the three tie together.
+const fyShort = (y: number) => `FY ${y}-${String(y + 1).slice(2)}`;
+const monthLabel = (ym: string) => new Date(`${ym}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+export async function pnl(s: FinanceScope, query: Record<string, unknown>) {
+  const settings = await getSettings(s);
+  const fyStart = Number(settings.fiscal_year_start_month) || 4;
+  const grain = (['month', 'quarter', 'year'] as const).includes(String(query.grain) as never)
+    ? (String(query.grain) as 'month' | 'quarter' | 'year') : 'month';
+
+  // Date range: one fiscal year for month/quarter, the last three fiscal years for year.
+  const cur = fiscalYear(fyStart, 'this_fy');
+  let from: string, to: string, label: string;
+  if (grain === 'year') {
+    const firstYear = cur.startYear - 2;
+    from = iso(new Date(Date.UTC(firstYear, fyStart - 1, 1)));
+    to = iso(cur.end);
+    label = `${fyShort(firstYear)} – ${fyShort(cur.startYear)}`;
+  } else {
+    const period = query.period === 'last_fy' ? 'last_fy' : 'this_fy';
+    const fy = fiscalYear(fyStart, period);
+    from = iso(fy.start); to = iso(fy.end); label = fyShort(fy.startYear);
+  }
+
+  // Which bucket a date falls in, given the grain.
+  const bucketOf = (dateIso: string): { key: string; label: string; sort: string } | null => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(dateIso)) return null;
+    const y = Number(dateIso.slice(0, 4)), mo = Number(dateIso.slice(5, 7));
+    if (grain === 'month') { const key = dateIso.slice(0, 7); return { key, label: monthLabel(key), sort: key }; }
+    const fyY = mo >= fyStart ? y : y - 1;                 // fiscal year this date belongs to
+    if (grain === 'year') return { key: `FY${fyY}`, label: fyShort(fyY), sort: String(fyY) };
+    const q = Math.floor((((mo - fyStart) + 12) % 12) / 3) + 1; // 1..4 within the fiscal year
+    return { key: `FY${fyY}-Q${q}`, label: `Q${q} ${fyShort(fyY)}`, sort: `${fyY}-${q}` };
+  };
+
+  const buckets = new Map<string, { key: string; label: string; sort: string; revenue: number; expenses: number }>();
+  const seed = (b: { key: string; label: string; sort: string }) => {
+    if (!buckets.has(b.key)) buckets.set(b.key, { ...b, revenue: 0, expenses: 0 });
+  };
+  // Pre-seed empty buckets so every period in the range shows, even with no activity.
+  if (grain === 'year') {
+    for (let yy = cur.startYear - 2; yy <= cur.startYear; yy++) seed({ key: `FY${yy}`, label: fyShort(yy), sort: String(yy) });
+  } else {
+    const step = grain === 'month' ? 1 : 3, n = grain === 'month' ? 12 : 4;
+    for (let i = 0; i < n; i++) { const d = new Date(`${from}T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + i * step); const b = bucketOf(iso(d)); if (b) seed(b); }
+  }
+
+  // Revenue: recognised invoices by issue date (ex-GST).
+  const invoices = await fetchAll((a, b) => scoped(db().from('finance_documents').select('issue_date,taxable_value'), s)
+    .eq('doc_type', 'invoice').in('status', REVENUE_STATUSES).is('deleted_at', null).gte('issue_date', from).lte('issue_date', to).range(a, b));
+  for (const r of invoices) {
+    const b = bucketOf(String((r as { issue_date: string }).issue_date));
+    if (b) { seed(b); buckets.get(b.key)!.revenue += Number((r as { taxable_value: number }).taxable_value) || 0; }
+  }
+
+  // Expenses: bills + approved claims at real cost (paid − reclaimable ITC), plus a category breakdown.
+  const ledger = await loadLedger(s, from, to, 'all');
+  const byCategory = new Map<string, number>();
+  for (const r of ledger) {
+    if (!r.date) continue;
+    const cost = round2((Number(r.total) || 0) - (Number(r.itc_total) || 0));
+    const b = bucketOf(r.date);
+    if (b) { seed(b); buckets.get(b.key)!.expenses += cost; }
+    const cat = r.category || 'other';
+    byCategory.set(cat, round2((byCategory.get(cat) ?? 0) + cost));
+  }
+
+  const rows = Array.from(buckets.values())
+    .sort((x, y) => x.sort.localeCompare(y.sort, undefined, { numeric: true }))
+    .map((b) => {
+      const revenue = round2(b.revenue), expenses = round2(b.expenses), net = round2(revenue - expenses);
+      return { key: b.key, label: b.label, revenue, expenses, net, margin: revenue > 0 ? Math.round((net / revenue) * 1000) / 10 : 0 };
+    });
+  const revenue = round2(rows.reduce((x, r) => x + r.revenue, 0));
+  const expenses = round2(rows.reduce((x, r) => x + r.expenses, 0));
+  const net = round2(revenue - expenses);
+  const by_category = Array.from(byCategory.entries())
+    .map(([category, amount]) => ({ category, amount: round2(amount) }))
+    .filter((c) => c.amount !== 0)
+    .sort((a, b) => b.amount - a.amount);
+
+  return {
+    grain,
+    period: { from, to, label },
+    rows,
+    by_category,
+    totals: { revenue, expenses, net, margin: revenue > 0 ? Math.round((net / revenue) * 1000) / 10 : 0 },
   };
 }
 
