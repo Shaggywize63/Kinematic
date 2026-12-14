@@ -21,6 +21,7 @@ import { runDueReportDigests } from '../services/crm/reportSchedules.service';
 import { runDailyBriefings } from '../services/crm/ai/dailyBriefing.service';
 import { runDailySummaries } from '../services/clientDailySummary.service';
 import { dispatchActivityReminders, dispatchUpcomingActivityReminders } from '../services/crm/activityReminders.service';
+import { dispatchFirstResponseSlaBreaches } from '../services/crm/firstResponseSla.service';
 import { runScheduledTasks, runProactiveNudges } from '../services/crm/ai/kiniScheduler.service';
 import { reconcileCallRecordings } from '../services/crm/ai/callRecordingPull.service';
 import { runRetentionPurge } from '../services/crm/retention.service';
@@ -233,6 +234,26 @@ router.post('/dispatch-activity-reminders', requireEdgeSecret, async (req, res) 
     res.json({ success: true, data: result });
   } catch (err: any) {
     logger.error(`[cron] dispatch-activity-reminders crashed: ${err?.message || err}`);
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/**
+ * POST /api/v1/cron/dispatch-first-response-sla
+ *
+ * Notifies a lead's owner once its first-response SLA (client-configured
+ * minutes with zero outbound contact) has passed. Opt-in per client via
+ * crm_settings.config.first_response_sla — a client without it is never
+ * scanned. Idempotent via crm_leads.sla_breach_notified_at — each lead
+ * breaches at most once. Body: { all_projects?, project? }.
+ */
+router.post('/dispatch-first-response-sla', requireEdgeSecret, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { all_projects?: boolean; project?: string };
+    const result = await runForRequestedProjects(body, () => dispatchFirstResponseSlaBreaches({ limit: 500 }));
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    logger.error(`[cron] dispatch-first-response-sla crashed: ${err?.message || err}`);
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
