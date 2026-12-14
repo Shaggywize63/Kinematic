@@ -97,6 +97,17 @@ describe('which steps a client is walked through', () => {
     expect(order.indexOf('hr_org')).toBeLessThan(order.indexOf('build'));
   });
 
+  it('decides whether KINI may draft an HR setup at all', () => {
+    // The gate POST /onboarding/draft { kind: 'hr_setup' } applies: any built HR step being asked is
+    // enough, because one draft feeds the structure, the shifts and leave, and the salary heads.
+    const mayDraft = (m: ReturnType<typeof modulesFromRows>) => HR_STEPS_BUILT.some((s) => stepsFor(m).includes(s));
+    expect(mayDraft(modulesFromRows(grant('attendance', 'crm')))).toBe(false);
+    expect(mayDraft(modulesFromRows([]))).toBe(false);
+    // The withheld steps do not open the draft on their own — there is no screen to show it on.
+    expect(mayDraft(modulesFromRows(hrms('recruitment')))).toBe(false);
+    for (const area of ['core', 'time', 'payroll'] as const) expect(mayDraft(modulesFromRows(hrms(area)))).toBe(true);
+  });
+
   it('never reads an empty grant list as full access', () => {
     // The lenient "empty means everything" fallback exists for legacy clients on other modules. It must
     // never reach HRMS, which holds PANs, bank accounts and dates of birth.
