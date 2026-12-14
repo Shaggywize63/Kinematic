@@ -442,3 +442,42 @@ export async function getTeamReport(
   return rows.sort((a, b) =>
     String(a.name ?? '').localeCompare(String(b.name ?? ''), undefined, { sensitivity: 'base' }) || a.user_id.localeCompare(b.user_id));
 }
+
+/**
+ * A team row for somebody who has NO attendance on the day: every figure zero / null, so the person is
+ * listed and visibly did not punch in, rather than being left out of the report altogether.
+ *
+ * The team table used to be built only from attendance rows, so a day's report silently answered a
+ * different question from the one it was read for: not "where did the team go today" but "where did the
+ * people who punched in go today". On KOF that hid the whole office tier — the Managing Director, the
+ * AGM, both EDP seats — because they never check in, and nothing on the page said anyone was missing.
+ *
+ * Key order mirrors getTeamReport's own row exactly, so a mixed list has one uniform shape.
+ */
+export function emptyTeamReportRow(u: { id: string; name?: string | null; employee_id?: string | null }): TeamReportRow {
+  return {
+    user_id: u.id,
+    name: u.name ?? null,
+    employee_id: u.employee_id ?? null,
+    checkin_at: null,
+    checkout_at: null,
+    checkin_lat: null,
+    checkin_lng: null,
+    checkout_lat: null,
+    checkout_lng: null,
+    total_hours: null,
+    mode: null,
+    label: null,
+    total_km: 0,
+    visits: 0,
+    visit_minutes: 0,
+    halts: 0,
+    halt_minutes: 0,
+  };
+}
+
+/** Sort a team list the way getTeamReport does: by name, then id. */
+export function sortTeamReportRows(rows: TeamReportRow[]): TeamReportRow[] {
+  return rows.sort((a, b) =>
+    String(a.name ?? '').localeCompare(String(b.name ?? ''), undefined, { sensitivity: 'base' }) || a.user_id.localeCompare(b.user_id));
+}

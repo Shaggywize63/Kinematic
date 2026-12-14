@@ -43,7 +43,10 @@ export function toEngineEmployee(r: Row): Employee {
   const opt = (v: unknown) => (v === null || v === undefined || v === '' ? undefined : (v as string));
   return {
     id: String(r.id), code: String(r.code ?? ''), firstName: String(r.first_name ?? ''), lastName: String(r.last_name ?? ''),
-    email: '', mobile: '', gender: r.gender, dob: '', address: {},
+    // gender is null for somebody brought across from a login whose record HR has not completed; the
+    // engine takes the standard PT slabs then (professionalTax). It is part of the payroll
+    // fingerprint, so filling it in later correctly invalidates the cached run and re-prices PT.
+    email: '', mobile: '', gender: (r.gender ?? null) as Employee['gender'], dob: '', address: {},
     entityId: String(r.entity_id), locationId: String(r.location_id), departmentId: '', designationId: '',
     employmentType: r.employment_type, status: r.status, joinDate: String(r.join_date),
     probationMonths: 0, noticeDays: num(r.notice_days),

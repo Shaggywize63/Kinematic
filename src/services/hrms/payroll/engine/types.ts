@@ -106,7 +106,12 @@ export interface Employee {
   lastName: string;
   email: string;
   mobile: string;
-  gender: Gender;
+  /**
+   * Null for somebody brought across from a login, whose gender nobody has filled in yet (see
+   * migrations/hrms_employee_identity_optional.sql). Only professional tax reads it, and only for the
+   * states with separate women's slabs; unknown takes the standard slabs.
+   */
+  gender: Gender | null;
   dob: ISODate;
   fatherName?: string;
   maritalStatus?: 'single' | 'married' | 'other';

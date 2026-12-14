@@ -327,6 +327,75 @@ describe('GET /attendance/daily-report/team', () => {
     expect(rows[2]).toMatchObject({ user_id: REP3, name: 'Chitra', checkout_at: null });    // the joined users row may be an array
   });
 
+  // The table used to be built from attendance rows alone, so it answered "where did the people who
+  // punched in go today" and quietly dropped everyone else — on a tenant whose office tier never checks
+  // in, that was the whole top of the org chart, with nothing on the page to say so.
+  describe('everyone in scope is listed, not only the people who punched in', () => {
+    const ROSTER = [
+      { id: REP, name: 'Asha', employee_id: 'EF-001' },
+      { id: REP2, name: 'Bala', employee_id: 'EF-002' },
+      { id: REP3, name: 'Chitra', employee_id: 'EF-003' },
+      { id: MGR, name: 'Meera', employee_id: 'EF-100' },          // a manager who never punches in
+      { id: '55555555-5555-4555-8555-555555555555', name: 'Deva', employee_id: null },
+    ];
+    // Answer only the roster read (its own narrow projection), so nothing else in the request is affected.
+    const rosterDefault = (rows = ROSTER) => __mock.setDefault('users', (chain) => (
+      chain.ops.some((o) => o.method === 'select' && o.args[0] === 'id, name, employee_id')
+        ? { data: rows } : { data: [] }));
+
+    it('adds a zero row for a person with no attendance that day', async () => {
+      rosterDefault();
+      const res = await request(app).get(`/attendance/daily-report/team?date=${DATE}`);
+      expect(res.status).toBe(200);
+      const rows = res.body.data.rows;
+      expect(rows.map((r: any) => r.name)).toEqual(['Asha', 'Bala', 'Chitra', 'Deva', 'Meera']);
+      const meera = rows.find((r: any) => r.name === 'Meera');
+      expect(meera).toEqual({
+        user_id: MGR, name: 'Meera', employee_id: 'EF-100',
+        checkin_at: null, checkout_at: null, checkin_lat: null, checkin_lng: null,
+        checkout_lat: null, checkout_lng: null, total_hours: null, mode: null, label: null,
+        total_km: 0, visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0,
+      });
+      // identical shape to a row that DID punch in, so the table has one contract
+      expect(Object.keys(meera)).toEqual(Object.keys(rows.find((r: any) => r.name === 'Asha')));
+    });
+
+    it('does not duplicate or blank out the people who did punch in', async () => {
+      rosterDefault();
+      const rows = (await request(app).get(`/attendance/daily-report/team?date=${DATE}`)).body.data.rows;
+      expect(rows.filter((r: any) => r.user_id === REP)).toHaveLength(1);
+      expect(rows.find((r: any) => r.user_id === REP)).toMatchObject({ checkin_at: ist('09:30'), total_hours: 8.5, visits: 1 });
+    });
+
+    it('leaves out deactivated, soft-deleted and platform-master seats', async () => {
+      rosterDefault();
+      await request(app).get(`/attendance/daily-report/team?date=${DATE}`);
+      const roster = __mock.chainsFor('users').find((c) => c.ops.some((o) => o.method === 'select' && o.args[0] === 'id, name, employee_id'))!;
+      expect(roster.eqs.is_active).toBe(true);
+      expect(roster.ops).toEqual(expect.arrayContaining([
+        { method: 'is', args: ['deleted_at', null] },
+        { method: 'not', args: ['role', 'in', '(super_admin)'] },
+      ]));
+    });
+
+    it('scopes the roster exactly like the attendance query (org + picked client)', async () => {
+      rosterDefault();
+      await request(app).get(`/attendance/daily-report/team?date=${DATE}`).set('X-Client-Id', CA);
+      const roster = __mock.chainsFor('users').find((c) => c.ops.some((o) => o.method === 'select' && o.args[0] === 'id, name, employee_id'))!;
+      expect(roster.eqs.org_id).toBe(ORG);
+      expect(roster.eqs.client_id).toBe(CA);
+    });
+
+    it('a failed roster read still returns the people who punched in', async () => {
+      __mock.setDefault('users', (chain) => (
+        chain.ops.some((o) => o.method === 'select' && o.args[0] === 'id, name, employee_id')
+          ? { data: null, error: { message: 'roster down' } } : { data: [] }));
+      const res = await request(app).get(`/attendance/daily-report/team?date=${DATE}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.rows.map((r: any) => r.name)).toEqual(['Asha', 'Bala', 'Chitra']);
+    });
+  });
+
   it('shows the same numbers as each person\'s own daily report', async () => {
     const team = (await request(app).get(`/attendance/daily-report/team?date=${DATE}`)).body.data.rows.find((r: any) => r.user_id === REP);
     const single = (await request(app).get(`/attendance/daily-report?date=${DATE}&user_id=${REP}`)).body.data;

@@ -24,7 +24,8 @@ import { buildDayTravel } from '../services/travel.service';
 import { dayTravel, dbTravelFetchers } from '../services/travel.store';
 import { clampMinHaltMinutes } from '../services/haltDetection';
 import {
-  emptyDailyReport, getDailyReport as assembleDailyReport, getTeamReport, TEAM_REPORT_MAX_USERS,
+  emptyDailyReport, emptyTeamReportRow, getDailyReport as assembleDailyReport, getTeamReport,
+  sortTeamReportRows, TEAM_REPORT_MAX_USERS,
   reportPlacePoints, stampPlaceNames, teamPlacePoints, stampTeamPlaceNames,
   type ReportUser, type TeamReportMember,
 } from '../services/dailyReport.service';
@@ -1215,10 +1216,17 @@ export const getDailyReport = asyncHandler<AuthRequest>(async (req, res) => {
 });
 
 // GET /api/v1/attendance/daily-report/team?date=YYYY-MM-DD[&min_halt_minutes=3..120]
-// One row per person with a shift on that day, for the people the caller may see — the team attendance
-// list's scoping (org, picked client, supervisor subtree; a platform caller with no client picked is
-// held to their own org), manager roles only. At most 300 people, computed 5 at a time from the same
-// travel service as the single-person report. People with no attendance that day are not listed.
+// One row per person the caller may see — the team attendance list's scoping (org, picked client,
+// supervisor subtree; a platform caller with no client picked is held to their own org), manager roles
+// only. At most 300 people, computed 5 at a time from the same travel service as the single-person
+// report.
+//
+// EVERYONE in scope is listed, not only the people who punched in: somebody with no attendance that day
+// comes back as a zero row (no check-in, no distance, no visits) so the report says they did not punch in
+// instead of leaving them out. Built only from attendance rows, the table silently answered a different
+// question from the one it is read for, and on a tenant whose office tier does not check in — KOF's
+// Managing Director, AGM and both EDP seats — it dropped them from the day entirely with nothing on the
+// page to say so.
 export const getDailyReportTeam = asyncHandler<AuthRequest>(async (req, res) => {
   const user = req.user!;
   const nowMs = Date.now();
@@ -1263,10 +1271,36 @@ export const getDailyReportTeam = asyncHandler<AuthRequest>(async (req, res) => 
   await annotateTransportLabels(attRows as any[], { orgId: scopeOrg, clientId: scope.pickedClientId });
   const labelOf = new Map(attRows.filter((r) => r.transport_label).map((r) => [r.user_id as string, r.transport_label as string] as const));
 
-  const rows = await getTeamReport(dbTravelFetchers(scopeOrg), members, {
+  const withShift = await getTeamReport(dbTravelFetchers(scopeOrg), members, {
     date, nowMs, minHaltMinutes,
     modeLabel: (userId) => labelOf.get(userId) ?? null,
   });
+
+  // Everybody else in scope, as a zero row. Same scoping as the attendance query above, so the two can
+  // never disagree about who the day covers. Deactivated and soft-deleted people are left out (their
+  // history still shows on the data endpoints), and so is the platform master seat — `super_admin` is
+  // Kinematic's own login, not one of the tenant's employees, exactly as the live map excludes it.
+  // Tenant admins and supervisors ARE listed: on a hierarchy-RBAC tenant they sit on the same generic
+  // preset as the reps, and a report that hides the managers is the bug this fixes.
+  let peopleQuery: any = supabaseAdmin
+    .from('users')
+    .select('id, name, employee_id')
+    .eq('is_active', true)
+    .is('deleted_at', null)
+    .not('role', 'in', '(super_admin)');
+  peopleQuery = scopeOwnOrg(peopleQuery, scopeOrg, scope.pickedClientId ?? undefined);
+  if (scope.scopeIds) peopleQuery = peopleQuery.in('id', scope.scopeIds);
+  const { data: peopleRaw, error: peopleErr } = await peopleQuery.order('name').limit(TEAM_REPORT_MAX_USERS);
+  if (peopleErr) logger.warn(`[daily-report/team] roster read failed for ${date}: ${peopleErr.message}`);
+
+  const punched = new Set(withShift.map((r) => r.user_id));
+  const absent = ((peopleRaw ?? []) as Array<{ id: string; name?: string | null; employee_id?: string | null }>)
+    .filter((u) => u?.id && !punched.has(u.id))
+    // The 300-person cap covers the whole table, and it spends its places on the people who actually
+    // moved first: a day's report may be short of a name, but never short of a journey.
+    .slice(0, Math.max(0, TEAM_REPORT_MAX_USERS - withShift.length))
+    .map((u) => emptyTeamReportRow(u));
+  const rows = sortTeamReportRows([...withShift, ...absent]);
 
   // Name both punches of every member, the same way and from the same cache as the single-person
   // report, so the team table and its CSV say WHERE each day started and ended rather than only how
