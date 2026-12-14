@@ -248,6 +248,11 @@ const leadCreateBase = z.object({
   lead_type: leadTypeValue,
   notes: z.string().optional().nullable(),
   tags: z.array(z.string()).optional(),
+  // When the rep should next touch this lead. Universal follow-up tracking —
+  // distinct from the BMW-only next_follow_up_date custom field (see
+  // leadFollowUp.service.ts) which this does not replace, only generalizes
+  // for every other tenant.
+  next_follow_up_at: isoDate,
   custom_fields: z.record(z.unknown()).optional(),
   // Optional profile photo URL — typically a Supabase storage path
   // produced by /upload/photo. Set to null to clear an existing photo.

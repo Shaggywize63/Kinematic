@@ -15,6 +15,8 @@
  * custom field — web and Android — with no client change beyond showing the
  * field, and for offline-queued creates (the date is on the lead row already).
  */
+import { supabaseAdmin } from '../../lib/supabase';
+import { logger } from '../../lib/logger';
 import * as crud from './crud.service';
 
 export interface FollowUpReminder {
@@ -92,4 +94,81 @@ export async function createFollowUpReminder(args: {
     due_at: dueIso,
   }, user_id) as { id: string; due_at?: string };
   return { id: row.id, due_at: row.due_at ?? dueIso };
+}
+
+/**
+ * Universal "next follow-up" tracking — every tenant, via the native
+ * `crm_leads.next_follow_up_at` column, not a custom field. Unlike
+ * createFollowUpReminder() above (which fires once on create for the
+ * BMW-only custom field and is left untouched), this keeps ONE linked
+ * reminder activity in sync with the lead's follow-up date across its
+ * whole life: created the first time a date is set, moved when the date
+ * changes, cancelled when the date is cleared. crm_activities.
+ * follow_up_for_lead_id (unique, partial index) is the upsert key.
+ *
+ * Best-effort by contract, same as createFollowUpReminder: never throws, so
+ * a reminder-sync hiccup can never fail the lead create/update that
+ * triggered it.
+ */
+export async function syncNextFollowUpReminder(args: {
+  org_id: string;
+  user_id?: string;
+  lead: Record<string, unknown>;
+  previousDueAt?: string | null;
+}): Promise<void> {
+  const { org_id, user_id, lead } = args;
+  const leadId = lead.id as string | undefined;
+  if (!leadId) return;
+  const dueAt = (lead.next_follow_up_at as string | null | undefined) ?? null;
+  if (dueAt === (args.previousDueAt ?? null)) return; // unchanged — nothing to sync
+
+  try {
+    const { data: existing } = await supabaseAdmin
+      .from('crm_activities')
+      .select('id, status')
+      .eq('follow_up_for_lead_id', leadId)
+      .maybeSingle();
+    const open = existing && !['done', 'cancelled', 'completed'].includes(String((existing as { status?: string }).status ?? ''));
+
+    if (!dueAt) {
+      // Cleared: cancel the open reminder (if any) and free the slot.
+      if (existing) {
+        await supabaseAdmin.from('crm_activities')
+          .update({ status: 'cancelled', follow_up_for_lead_id: null })
+          .eq('id', (existing as { id: string }).id);
+      }
+      return;
+    }
+
+    if (existing && open) {
+      // Re-point the same activity at the new date; reset reminded_at so
+      // activityReminders.dispatchActivityReminders fires fresh for it.
+      await supabaseAdmin.from('crm_activities')
+        .update({ due_at: dueAt, status: 'planned', reminded_at: null })
+        .eq('id', (existing as { id: string }).id);
+      return;
+    }
+
+    // Existing row is done/cancelled (history) — detach it and start a new one,
+    // so a lead's follow-up history of past activities is never overwritten.
+    if (existing) {
+      await supabaseAdmin.from('crm_activities')
+        .update({ follow_up_for_lead_id: null })
+        .eq('id', (existing as { id: string }).id);
+    }
+    const assignee = (lead.owner_id as string | null | undefined) ?? user_id ?? null;
+    await crud.create('crm_activities', org_id, {
+      type: 'task',
+      subject: `Follow-up — ${personName(lead)}`,
+      lead_id: leadId,
+      client_id: (lead.client_id as string | null | undefined) ?? null,
+      status: 'planned',
+      owner_id: assignee,
+      assigned_to: assignee,
+      due_at: dueAt,
+      follow_up_for_lead_id: leadId,
+    }, user_id);
+  } catch (err) {
+    logger.warn(`[leadFollowUp] syncNextFollowUpReminder failed for lead ${leadId}: ${err instanceof Error ? err.message : err}`);
+  }
 }

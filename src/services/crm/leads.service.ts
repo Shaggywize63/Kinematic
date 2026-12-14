@@ -13,6 +13,7 @@ import * as dedup from './dedup.service';
 import * as assignment from './assignment.service';
 import * as automations from './automations.service';
 import { validateAndStampCustomFields } from './customFields.service';
+import { syncNextFollowUpReminder } from './leadFollowUp.service';
 import { assertValidLeadStatus, resolveCreateStatus, disqualifiedStatesFor } from './leadStatuses';
 import { isMinor } from '../../lib/age';
 import { logger } from '../../lib/logger';
@@ -321,6 +322,7 @@ export async function createLead({ org_id, user_id, payload, skipDedup, enforceR
     industry: payload.industry ?? null,
     notes: payload.notes ?? null,
     tags: payload.tags ?? [],
+    next_follow_up_at: (p.next_follow_up_at as string | undefined) ?? null,
     custom_fields: payload.custom_fields ?? {},
     // Campaign attribution — optional, only populated for inbound vectors
     // that actually carry UTM params (web form, ad click, email link).
@@ -767,6 +769,18 @@ export async function listLeadsWithCount(
     const n = Number(filters.no_activity_days);
     if (n > 0) q = q.or(`last_activity_at.is.null,last_activity_at.lt.${new Date(Date.now() - n * 86_400_000).toISOString()}`);
   }
+  // Tags — comma-separated, ANY match (overlap), same convention as other
+  // csv filters (status_in). No-op for tenants that never tag a lead.
+  if (filters.tags) {
+    const vals = String(filters.tags).split(',').map((s) => s.trim()).filter(Boolean);
+    if (vals.length) q = q.overlaps('tags', vals);
+  }
+  // Universal next-follow-up due/overdue (native next_follow_up_at column —
+  // every tenant, not the BMW-only custom field). Distinct from `followup_due`
+  // above, which tests for an open crm_activities row instead.
+  if (String(filters.next_follow_up_due ?? '') === 'true') {
+    q = q.not('next_follow_up_at', 'is', null).lte('next_follow_up_at', new Date().toISOString());
+  }
   // Lead number / lead type (migration_lead_ref_and_type.sql). Both are validated, never interpolated raw.
   let usesLeadRefColumn = false;
   let usesSearchRef = false;
@@ -830,6 +844,7 @@ export async function listLeadsWithCount(
     status: 'status',
     ghost_risk: 'ghost_risk_score',
     prequal: 'prequal_score',
+    next_follow_up: 'next_follow_up_at',
   };
   if (sortKey && SORT_COLUMNS[sortKey]) {
     if (sinkTerminal) q = q.order('status_rank', { ascending: true, nullsFirst: false });
@@ -1058,6 +1073,13 @@ export async function updateLead(org_id: string, id: string, payload: Partial<Le
         data: { lead_id: id } });
     }
   }
+
+  // Universal "next follow-up" — keep the linked reminder activity in sync
+  // whenever the date is set/changed/cleared. Best-effort; never fails the update.
+  syncNextFollowUpReminder({
+    org_id, user_id, lead: data as Record<string, unknown>,
+    previousDueAt: (before as { next_follow_up_at?: string | null }).next_follow_up_at ?? null,
+  }).catch(() => {});
 
   // Any update to a lead refreshes its AI intelligence. Recompute the heuristic
   // score SYNCHRONOUSLY from the updated row so the response we return already
@@ -1923,6 +1945,28 @@ export async function bulkAssign(org_id: string, lead_ids: string[], owner_id: s
   }
 
   return { updated: lead_ids.length };
+}
+
+/**
+ * Bulk tag/untag a set of leads. Per-lead merge (not a blind overwrite) since
+ * each lead can carry a different existing tag set — add unions new tags in,
+ * remove drops them, both applied in one pass when both are given.
+ */
+export async function bulkTag(
+  org_id: string, lead_ids: string[], add: string[] = [], remove: string[] = [],
+): Promise<{ updated: number }> {
+  if (lead_ids.length === 0 || (add.length === 0 && remove.length === 0)) return { updated: 0 };
+  const { data: before, error: beforeErr } = await supabaseAdmin.from('crm_leads')
+    .select('id, tags').eq('org_id', org_id).in('id', lead_ids);
+  if (beforeErr) throw new AppError(500, beforeErr.message, 'DB_ERROR');
+  const removeSet = new Set(remove);
+  await Promise.all((before ?? []).map(async (row) => {
+    const existing = ((row as { tags?: string[] | null }).tags ?? []);
+    const next = Array.from(new Set([...existing.filter((t) => !removeSet.has(t)), ...add]));
+    await supabaseAdmin.from('crm_leads').update({ tags: next })
+      .eq('org_id', org_id).eq('id', (row as { id: string }).id);
+  }));
+  return { updated: (before ?? []).length };
 }
 
 export interface BulkCoordinateRow {
