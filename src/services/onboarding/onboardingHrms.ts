@@ -67,6 +67,24 @@ export const HR_STEP_AREAS = {
 export type HrStepId = keyof typeof HR_STEP_AREAS;
 export const HR_STEP_IDS = Object.keys(HR_STEP_AREAS) as HrStepId[];
 
+/**
+ * The steps that have a SCREEN and an APPLY today, and are therefore offered to a client.
+ *
+ * The other four are grouped steps whose areas do have real configuration endpoints — they are named
+ * below with the route each question would write to — but the screens and jobs are not built yet, and
+ * a step offered without them is a dead end mid-wizard. So they are withheld here rather than left
+ * half-wired, and added as each one's screens land:
+ *
+ *   hr_field      POST /hrms/fieldpay/plans · POST /hrms/leave-bridge/map · POST /hrms/identity/from-logins
+ *   hr_talent     POST /hrms/performance/cycle · /hrms/learning/courses · /hrms/talent/roles · /hrms/planning/plan
+ *   hr_workplace  POST /hrms/engagement/surveys · /hrms/benefits/plans · /hrms/compensation/bands · PUT /hrms/timesheets/policy
+ *   hr_control    POST /hrms/contract/contractors · PUT /hrms/wage/policy · POST /hrms/kiosk/rules
+ *
+ * `HR_STEP_AREAS` deliberately keeps all nine, so the area-to-step mapping and the summary stay whole
+ * and a client's stored answers survive the gap.
+ */
+export const HR_STEPS_BUILT: readonly HrStepId[] = ['hr_org', 'hr_time', 'hr_payroll', 'hr_lifecycle', 'hr_privacy'];
+
 export const HR_STEP_LABEL: Record<HrStepId, string> = {
   hr_org: 'Company & structure',
   hr_time: 'Attendance & leave',

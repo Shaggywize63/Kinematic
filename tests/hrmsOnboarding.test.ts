@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  HR_AREAS, HR_STEP_AREAS, HR_STEP_IDS, HR_STEP_LABEL, LEAVE_TYPE_TEMPLATES,
+  HR_AREAS, HR_STEP_AREAS, HR_STEP_IDS, HR_STEP_LABEL, HR_STEPS_BUILT, LEAVE_TYPE_TEMPLATES,
   clockTime, hrAreaOf, hrDraftIsUsable, hrStepFor, hrTemplate, leaveCode, sanitiseHrDraft,
   type HrArea,
 } from '../src/services/onboarding/onboardingHrms';
@@ -70,6 +70,16 @@ describe('which steps a client is walked through', () => {
     expect(stepsFor(m).filter((s) => s.startsWith('hr_'))).toEqual(['hr_org', 'hr_payroll']);
     expect(m.hr_time).toBe(false);
     expect(m.hr_talent).toBe(false);
+  });
+
+  it('offers only the steps that have a screen, and holds the rest back whole', () => {
+    // Every area is granted here, so this is the full offer. A step withheld for want of a screen must
+    // still keep its flag and its place in HR_STEP_AREAS, so the client's answers and the operator's
+    // summary survive the gap — withholding is about what is ASKED, not about forgetting the area.
+    const all = modulesFromRows(hrms(...HR_AREAS));
+    expect(stepsFor(all).filter((s) => s.startsWith('hr_'))).toEqual([...HR_STEPS_BUILT]);
+    for (const s of HR_STEPS_BUILT) expect(HR_STEP_IDS).toContain(s);
+    for (const s of HR_STEP_IDS) expect(all[s]).toBe(true);
   });
 
   it('offers a grouped step when ANY one of its areas is held', () => {
