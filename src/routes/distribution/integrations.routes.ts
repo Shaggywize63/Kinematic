@@ -19,6 +19,7 @@ import {
 } from '../../controllers/distribution/integrations.controller';
 import {
   createPairingCode, getHealth, createMissingLedgers, requestMasterPull, requestVoucherPull, listMasters, actOnMasters,
+  applyMasterBalances,
 } from '../../controllers/distribution/tally-onboarding.controller';
 
 const router = Router();
@@ -42,6 +43,8 @@ router.post('/:id/pull-masters',      requestMasterPull);
 router.post('/:id/pull-vouchers',     requestVoucherPull);
 router.get('/:id/masters',            listMasters);
 router.post('/:id/masters/act',       actOnMasters);
+// Carry Tally's ledger balances onto dealers that are already linked (opening balance).
+router.post('/:id/apply-balances',    applyMasterBalances);
 // On-demand push of a single dealer's ledger to Tally (Create or Alter).
 router.post('/:id/push/distributor/:distributorId', pushDistributorNow);
 router.get('/:id/events',             listIntegrationEvents);

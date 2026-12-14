@@ -13,6 +13,7 @@ import { supabaseAdmin } from '../../lib/supabase';
 import { AuthRequest } from '../../types';
 import { asyncHandler, ok, badRequest, notFound } from '../../utils';
 import { logger } from '../../lib/logger';
+import { audit } from '../../utils/audit';
 import { verifyAgentSecret } from './integrations.controller';
 import { scopeIntegrations } from '../../lib/companyVisibility';
 import { ensureCompanyPriceList, tallyPrice } from '../../services/distribution/companyPriceList';
@@ -21,6 +22,7 @@ import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
   sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName, LATEST_CONNECTOR_VERSION, connectorOlderThan,
+  tallyOpeningBalance,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
@@ -211,6 +213,10 @@ export const actOnMasters = asyncHandler<AuthRequest>(async (req, res) => {
     if (kind === 'party') {
       const gstin = cleanGstin(d.gstin);
       const days = Number(d.credit_period_days);
+      // What the dealer already owed in Tally, carried forward so Kinematic does
+      // not start them at zero. Null (an older connector that sends no balance)
+      // leaves the column at its 0 default.
+      const openingBalance = tallyOpeningBalance(d);
       const dealerRow = {
         org_id: user.org_id, client_id: companyId, created_by: user.id,
         name: it.name, code: partyCode(it.tally_guid as string), legal_name: it.name,
@@ -220,15 +226,24 @@ export const actOnMasters = asyncHandler<AuthRequest>(async (req, res) => {
         credit_limit: Number(d.credit_limit) > 0 ? Number(d.credit_limit) : 0,
         payment_terms_days: Number.isFinite(days) && days > 0 ? Math.floor(days) : 0,
         customer_class: 'distributor', is_active: true,
+        ...(openingBalance === null ? {} : {
+          opening_balance: openingBalance,
+          opening_balance_as_on: now.slice(0, 10),
+          opening_balance_source: 'tally',
+          opening_balance_at: now,
+        }),
         // This dealer came FROM Tally — mark it in-sync so the enqueue poller doesn't
         // immediately push it back up as an "edit" (two-way loop guard).
         tally_synced_at: now,
       };
-      // `tally_synced_at` comes with the two-way-sync migration; on a database without it, import without the loop guard.
+      // `tally_synced_at` comes with the two-way-sync migration and the opening-balance
+      // columns with distributor_opening_balance.sql; on a database without either, the
+      // dealer still imports — just without the loop guard / carried-forward balance.
       let ins = await supabaseAdmin.from('distributors').insert(dealerRow).select('id').single();
-      if (ins.error && /tally_synced_at/i.test(ins.error.message)) {
-        const { tally_synced_at: _omit, ...withoutGuard } = dealerRow;
-        ins = await supabaseAdmin.from('distributors').insert(withoutGuard).select('id').single();
+      if (ins.error && /tally_synced_at|opening_balance/i.test(ins.error.message)) {
+        const { tally_synced_at: _g, opening_balance: _b, opening_balance_as_on: _d,
+                opening_balance_source: _s, opening_balance_at: _t, ...core } = dealerRow as Record<string, unknown>;
+        ins = await supabaseAdmin.from('distributors').insert(core).select('id').single();
       }
       const row = ins.data; const e = ins.error;
       refId = row?.id ?? null; errMsg = e?.message ?? null;
@@ -265,6 +280,65 @@ export const actOnMasters = asyncHandler<AuthRequest>(async (req, res) => {
     if (errMsg) results.failed.push({ name: it.name as string, error: errMsg });
   }
   return ok(res, results);
+});
+
+/**
+ * POST /:id/apply-balances — carry Tally's ledger balances onto dealers that are
+ * ALREADY linked.
+ *
+ * The import path above sets the opening balance only for a dealer it creates. A
+ * tenant that linked its ledgers before this existed (Solar Seeds linked ~3,300)
+ * would otherwise have to re-import everything to get its balances, so this walks
+ * the linked party masters and writes the balance each one reports.
+ *
+ * Idempotent: re-running after a fresh pull refreshes the figures. A master whose
+ * ledger reports no balance is skipped rather than zeroed, so a dealer whose
+ * balance was typed in by hand is never wiped by an older connector.
+ */
+export const applyMasterBalances = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  const integ = await loadTallyIntegration(user.org_id, req.params.id, user);
+  if (!integ) return notFound(res, 'Tally integration not found');
+  const asOn = typeof req.body?.as_on === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.as_on)
+    ? req.body.as_on : new Date().toISOString().slice(0, 10);
+  // Only overwrite a figure that came from Tally before, unless asked to.
+  const overwriteManual = req.body?.overwrite_manual === true;
+
+  const now = new Date().toISOString();
+  const PAGE = 1000;
+  let applied = 0, skipped = 0, failed = 0;
+  for (let from = 0; from < 50_000; from += PAGE) {
+    const { data: rows, error } = await supabaseAdmin.from('distribution_tally_masters')
+      .select('name, data, matched_ref_id')
+      .eq('integration_id', integ.id).eq('kind', 'party')
+      .in('status', ['matched', 'imported']).not('matched_ref_id', 'is', null)
+      .order('tally_guid').range(from, from + PAGE - 1);
+    if (error) return badRequest(res, error.message);
+    const page = rows ?? [];
+    for (const m of page) {
+      const balance = tallyOpeningBalance(m.data as Record<string, unknown> | null);
+      if (balance === null) { skipped++; continue; }
+      let q = supabaseAdmin.from('distributors')
+        .update({
+          opening_balance: balance, opening_balance_as_on: asOn,
+          opening_balance_source: 'tally', opening_balance_at: now, updated_at: now,
+        })
+        .eq('id', m.matched_ref_id as string).eq('org_id', user.org_id);
+      if (!overwriteManual) q = q.or('opening_balance_source.is.null,opening_balance_source.eq.tally');
+      const { error: upErr } = await q;
+      if (upErr) {
+        // A database without the migration fails every row the same way — stop rather than loop.
+        if (/opening_balance/i.test(upErr.message)) {
+          return badRequest(res, 'Opening-balance columns are missing. Apply migrations/distributor_opening_balance.sql first.');
+        }
+        failed++;
+      } else applied++;
+    }
+    if (page.length < PAGE) break;
+  }
+  await audit(req, 'tally.apply_balances', 'distribution_integrations', integ.id, null, { applied, skipped, failed, as_on: asOn });
+  ok(res, { applied, skipped_no_balance: skipped, failed, as_on: asOn },
+    applied > 0 ? `Carried ${applied} dealer balances over from Tally` : 'No dealer balances to carry over — pull masters with connector 0.5.3 or newer first');
 });
 
 // ── Agent (public, ?key=) ───────────────────────────────────────────────────

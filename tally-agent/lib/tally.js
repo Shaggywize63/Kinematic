@@ -36,7 +36,7 @@ async function listCompanies(url) {
 
 async function listLedgers(url, company) {
   const xml = await tallyPost(url, collectionRequest({ id: 'KinLedgers', type: 'Ledger', company,
-    fetch: ['Name', 'Parent', 'GUID', 'MailingName', 'Address', 'LedStateName', 'PinCode', 'PartyGSTIN', 'Email', 'LedgerPhone', 'LedgerMobile', 'LedgerContact', 'CreditLimit', 'BillCreditPeriod'] }));
+    fetch: ['Name', 'Parent', 'GUID', 'MailingName', 'Address', 'LedStateName', 'PinCode', 'PartyGSTIN', 'Email', 'LedgerPhone', 'LedgerMobile', 'LedgerContact', 'CreditLimit', 'BillCreditPeriod', 'OpeningBalance', 'ClosingBalance'] }));
   return blocks(xml, 'LEDGER').map(b => {
     const addr = blocks(b.inner, 'ADDRESS').map(a => decode(a.inner).trim()).filter(Boolean);
     return {
@@ -46,6 +46,11 @@ async function listLedgers(url, company) {
       contact: child(b.inner, 'LEDGERCONTACT'), address: addr.join(', '),
       credit_limit: parseAmount(child(b.inner, 'CREDITLIMIT')),
       credit_period_days: parseInt(child(b.inner, 'BILLCREDITPERIOD'), 10) || 0,
+      // Balances keep their sign: for a Sundry Debtor, Dr (positive) is what the
+      // party owes us and Cr (negative) is an advance. Kinematic carries the
+      // closing balance forward as the dealer's opening balance.
+      opening_balance: parseSignedAmount(child(b.inner, 'OPENINGBALANCE')),
+      closing_balance: parseSignedAmount(child(b.inner, 'CLOSINGBALANCE')),
     };
   }).filter(l => l.name);
 }
@@ -135,6 +140,21 @@ function parseAmount(s) {
   return Number.isFinite(n) ? Math.abs(n) : 0;
 }
 
+/**
+ * An amount that keeps its sign. Tally writes a credit balance either as a leading
+ * minus ("-1200.00") or with a trailing "Cr" ("1200.00 Cr"), and a debit plainly or
+ * with "Dr". A credit is negative here, so a Sundry Debtor's positive balance always
+ * means "the party owes us".
+ */
+function parseSignedAmount(s) {
+  const raw = String(s ?? '').trim();
+  if (!raw) return 0;
+  const isCr = /\bcr\b/i.test(raw);
+  const n = parseFloat(raw.replace(/[^0-9.\-]/g, ''));
+  if (!Number.isFinite(n)) return 0;
+  return isCr ? -Math.abs(n) : n;
+}
+
 /** Ledgers whose parent chain reaches "Sundry Debtors" (customers / dealers / distributors). */
 function partiesFrom(ledgers, groups) {
   const parentOf = new Map(groups.map(g => [g.name.toLowerCase(), (g.parent || '').toLowerCase()]));
@@ -174,4 +194,4 @@ function parseImportResponse(xml, opts = {}) {
   return { ok: true, tally_voucher_id: lastVchId || undefined };
 }
 
-module.exports = { stockItemPrices, tallyPost, listCompanies, listLedgers, listGroups, listVoucherTypes, listStockItems, listVouchers, partiesFrom, parseImportResponse };
+module.exports = { stockItemPrices, parseSignedAmount, tallyPost, listCompanies, listLedgers, listGroups, listVoucherTypes, listStockItems, listVouchers, partiesFrom, parseImportResponse };

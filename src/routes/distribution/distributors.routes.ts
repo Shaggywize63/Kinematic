@@ -9,6 +9,8 @@ router.get('/ageing', ctrl.ageingPortfolio);
 router.get('/:id', ctrl.get);
 router.get('/:id/billing-summary', ctrl.billingSummary);
 router.post('/import', requireAdminOrAbove, idempotency, ctrl.bulkImport);
+// Carry-forward balances for dealers that already exist (the dealer import skips those).
+router.post('/opening-balances', requireAdminOrAbove, idempotency, ctrl.uploadOpeningBalances);
 router.post('/', requireAdminOrAbove, idempotency, ctrl.create);
 router.patch('/:id', requireAdminOrAbove, idempotency, ctrl.update);
 router.delete('/:id', requireAdminOrAbove, idempotency, ctrl.remove);

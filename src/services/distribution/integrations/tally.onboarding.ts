@@ -74,7 +74,7 @@ export function requiredLedgers(cfg: TallyIntegrationConfig): RequiredLedger[] {
  * The connector version the download link serves. Keep in step with tally-agent/package.json
  * (a test checks it); the dashboard shows "Update available" to PCs running anything older.
  */
-export const LATEST_CONNECTOR_VERSION = '0.5.2';
+export const LATEST_CONNECTOR_VERSION = '0.5.3';
 
 /** True when a connector version (e.g. "0.3.2") is older than `min` ("0.4.0"). Unknown versions are not blocked. */
 export function connectorOlderThan(version: string | null | undefined, min: string): boolean {
@@ -230,6 +230,27 @@ export function sanitiseMaster(raw: unknown): MasterIn | null {
     else if (typeof v === 'boolean') data[k] = v;
   }
   return { tally_guid: guid, name, ...data };
+}
+
+/**
+ * The balance a Tally party ledger carries, as the dealer's opening balance.
+ *
+ * The connector sends `closing_balance` (where the ledger stands now) and
+ * `opening_balance` (where it stood at the start of Tally's financial year).
+ * Carrying forward means "what the dealer owes today", so the closing balance
+ * wins; the opening one is the fallback for an older connector that sends only
+ * that. Positive = the dealer owes us. A credit balance (an advance) comes
+ * through negative and is kept as such.
+ *
+ * Returns null when the ledger reports no balance at all, so a dealer whose
+ * balance Kinematic already knows is never reset to zero by a re-pull.
+ */
+export function tallyOpeningBalance(data: Record<string, unknown> | null | undefined): number | null {
+  for (const key of ['closing_balance', 'opening_balance'] as const) {
+    const v = data?.[key];
+    if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v * 100) / 100;
+  }
+  return null;
 }
 
 const GSTIN_RE = /^[0-9A-Z]{15}$/;
