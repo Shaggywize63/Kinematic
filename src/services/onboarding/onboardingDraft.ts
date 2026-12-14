@@ -15,6 +15,10 @@ import {
   formsTemplate, leadTemplate, sanitiseFormsDraft, sanitiseLeadDraft,
   type FormsDraft, type LeadDraft,
 } from './onboardingModel';
+import {
+  MAX_HR_DEPARTMENTS, MAX_HR_DESIGNATIONS, MAX_HR_LEAVE_TYPES, MAX_HR_SHIFTS,
+  hrDraftIsUsable, hrTemplate, sanitiseHrDraft, type HrDraft,
+} from './onboardingHrms';
 
 export interface BusinessBrief {
   company?: string | null;
@@ -106,6 +110,65 @@ export async function draftForms(brief: BusinessBrief, activities: readonly stri
     return { forms, source: 'ai' };
   } catch (e) {
     logger.warn(`[onboarding] forms draft failed, using template: ${(e as Error)?.message ?? e}`);
+    return fallback;
+  }
+}
+
+// ── HR setup ─────────────────────────────────────────────────────────────────
+
+const hrSystem = (areas: readonly string[]): string => [
+  'You set up HR for companies in India. Given a description of a business, propose the departments, job titles, leave types, shift and salary structure that company would actually use — the words THEY use, not textbook HR.',
+  'Return ONLY a JSON object:',
+  '{"departments":[{"name":string}],"designations":[{"name":string,"grade":string}],"leave_types":[{"code":string,"name":string,"paid":boolean,"annual":number,"accrual":string,"carry_forward":boolean,"audience":string}],"shifts":[{"name":string,"start":"HH:MM","end":"HH:MM","break_minutes":number}],"salary_components":[{"name":string,"kind":string,"of_ctc_pct":number}]}',
+  `- departments: 4 to ${MAX_HR_DEPARTMENTS}, the real teams in THIS business. Include HR & Admin and Finance only if a company this size would have them.`,
+  `- designations: 4 to ${MAX_HR_DESIGNATIONS} job titles that exist in this business, senior first. grade is a short band code like M3 or E1; use "" if the company would not band roles.`,
+  `- leave_types: at most ${MAX_HR_LEAVE_TYPES}. accrual must be one of none, monthly, yearly, on_joining. audience must be one of all, female, male. annual is days per year (0 for unpaid). Always include an unpaid "loss of pay" type, because payroll needs somewhere to put an unpaid day.`,
+  `- shifts: 1 to ${MAX_HR_SHIFTS}. Use the hours this business really works — a plant runs rotating shifts, an office does not. 24-hour HH:MM.`,
+  '- salary_components: Indian CTC split. kind is "earning" or "deduction". Earnings must total 100 of_ctc_pct and include Basic (usually 50) and House rent allowance. Do not invent statutory deductions; those are configured separately.',
+  areas.length ? `- This company bought these HR areas, so keep the proposal relevant to them: ${areas.join(', ')}.` : '',
+  'No commentary, no markdown.',
+].filter(Boolean).join('\n');
+
+/**
+ * KINI's first draft of a client's HR setup, from what they said about their own business.
+ *
+ * Held to the same contract as the other drafts in this file: whatever comes back goes through
+ * `sanitiseHrDraft`, and if the key is missing, the call fails, the reply is not JSON, or what survives
+ * is too thin to be worth showing, the per-industry template is returned with `source: 'template'`. A
+ * client setting up HR must never wait on a model, and must never be handed a department list that the
+ * product cannot create.
+ *
+ * `areas` are the HRMS areas the client holds (see `HR_AREAS`), passed only to keep the proposal
+ * relevant — nothing here grants anything, and the sanitiser does not consult it.
+ */
+export async function draftHrSetup(brief: BusinessBrief, areas: readonly string[] = []): Promise<HrDraft> {
+  const fallback = hrTemplate(brief.industry);
+  const context = briefLines(brief);
+  if (!context) return fallback;
+  try {
+    const reply = await complete({
+      system: hrSystem(areas),
+      messages: [{ role: 'user', content: context }],
+      max_tokens: 1600,
+    });
+    const draft = sanitiseHrDraft(extractJson(reply));
+    if (!hrDraftIsUsable(draft)) {
+      logger.info(`[onboarding] hr draft too thin (departments=${draft.departments.length} designations=${draft.designations.length}); using template`);
+      return fallback;
+    }
+    // Leave, shifts and the salary split are the parts a model is most likely to leave out or get
+    // wrong, and every company needs all three. Where the draft is empty, the template fills in — the
+    // client reviews and edits either way, and an empty section teaches them nothing.
+    return {
+      departments: draft.departments,
+      designations: draft.designations,
+      leave_types: draft.leave_types.length ? draft.leave_types : fallback.leave_types,
+      shifts: draft.shifts.length ? draft.shifts : fallback.shifts,
+      salary_components: draft.salary_components.length ? draft.salary_components : fallback.salary_components,
+      source: 'ai',
+    };
+  } catch (e) {
+    logger.warn(`[onboarding] hr draft failed, using template: ${(e as Error)?.message ?? e}`);
     return fallback;
   }
 }

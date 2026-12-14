@@ -14,6 +14,11 @@
  *     templates below are used instead, so onboarding never waits on an AI.
  */
 
+import {
+  HR_STEP_AREAS, HR_STEP_IDS, HR_STEP_LABEL, hrAreaOf,
+  type HrArea, type HrStepId,
+} from './onboardingHrms';
+
 // ── Modules ──────────────────────────────────────────────────────────────────
 
 /**
@@ -46,6 +51,24 @@ export interface OnboardingModules {
   users: boolean;
   /** `analytics`: the Field Force analytics page, whose tile layout this module can save without `crm`. */
   analytics: boolean;
+
+  /**
+   * HRMS, one flag per grouped step (see HR_STEP_AREAS in onboardingHrms.ts). Each follows the module
+   * the step's own endpoints are gated on in routes/hrms.routes.ts, so a step that is offered can
+   * always be saved. There are 27 HRMS modules and nine steps; `hr_areas` below carries the raw grant
+   * list so a question inside a grouped step can be gated on its own area too.
+   */
+  hr_org: boolean;
+  hr_time: boolean;
+  hr_payroll: boolean;
+  hr_lifecycle: boolean;
+  hr_privacy: boolean;
+  hr_field: boolean;
+  hr_talent: boolean;
+  hr_workplace: boolean;
+  hr_control: boolean;
+  /** The HRMS areas this client actually holds, `hrms_` prefix stripped. Drives per-question gating. */
+  hr_areas: HrArea[];
 }
 
 export interface ModuleRow { module_id?: string | null; package?: string | null }
@@ -59,6 +82,12 @@ export function modulesFromRows(rows: ModuleRow[] | null | undefined): Onboardin
   // Expenses lives in the field-force package but is its own product line: a client who bought only
   // expense management must not be walked through attendance and beats.
   const fieldForce = inPackage('field_force').some((id) => id !== EXPENSES_MODULE);
+  // HRMS is read STRICTLY from the grants, like the rest: `hr_areas` holds only what was ticked, and a
+  // step is offered only when one of its own areas is in there. There is no "empty list means
+  // everything" reading anywhere near HRMS — that fallback exists for legacy clients on other modules
+  // and must never unlock personal data (PAN, bank accounts, dates of birth).
+  const hrAreas = [...new Set([...ids].map(hrAreaOf).filter((a): a is HrArea => a !== null))];
+  const holds = (step: HrStepId) => (HR_STEP_AREAS[step] as readonly HrArea[]).some((a) => hrAreas.includes(a));
   return {
     field_force: fieldForce,
     lead_management: ids.has('crm'),
@@ -68,8 +97,21 @@ export function modulesFromRows(rows: ModuleRow[] | null | undefined): Onboardin
     activities: ids.has('activities'),
     users: ids.has('users'),
     analytics: ids.has('analytics'),
+    hr_org: holds('hr_org'),
+    hr_time: holds('hr_time'),
+    hr_payroll: holds('hr_payroll'),
+    hr_lifecycle: holds('hr_lifecycle'),
+    hr_privacy: holds('hr_privacy'),
+    hr_field: holds('hr_field'),
+    hr_talent: holds('hr_talent'),
+    hr_workplace: holds('hr_workplace'),
+    hr_control: holds('hr_control'),
+    hr_areas: hrAreas.sort(),
   };
 }
+
+/** Whether a client holds one particular HRMS area — for gating a question inside a grouped step. */
+export const hasHrArea = (m: OnboardingModules, area: HrArea): boolean => m.hr_areas.includes(area);
 
 /**
  * Whether this client can be offered field-force dashboard tiles. They are pinned through
@@ -81,7 +123,11 @@ export const canPinFieldTiles = (m: OnboardingModules): boolean => m.field_force
 // ── Steps ────────────────────────────────────────────────────────────────────
 
 export const STEP_IDS = [
-  'welcome', 'team', 'business', 'leads', 'activities', 'forms', 'field', 'supply', 'expenses', 'insights', 'build', 'done',
+  'welcome', 'team', 'business', 'leads', 'activities', 'forms', 'field', 'supply', 'expenses',
+  // HRMS sits after the business step on purpose: KINI drafts the departments, designations, leave
+  // types and salary structure from what the client said about themselves there.
+  ...HR_STEP_IDS,
+  'insights', 'build', 'done',
 ] as const;
 export type StepId = typeof STEP_IDS[number];
 
@@ -99,6 +145,9 @@ export function stepsFor(m: OnboardingModules): StepId[] {
     m.field_force ? 'field' : false,
     m.supply_chain ? 'supply' : false,
     m.expenses ? 'expenses' : false,
+    // One step per group of HRMS areas, in the order somebody actually sets HR up: the structure
+    // first, because everything else hangs off it, then time, pay, and the rest.
+    ...HR_STEP_IDS.map((s): StepId | false => (m[s] ? s : false)),
     // Dashboard tiles are saved through /crm/dashboard-layouts. Lead-management tiles need `crm`; the
     // field-force ones can also be saved by a client who holds `analytics`. With neither there is
     // nothing this step could actually arrange.
@@ -451,6 +500,7 @@ export const STEP_LABEL: Record<StepId, string> = {
   welcome: 'Welcome', team: 'Their team', business: 'Their business', leads: 'Leads',
   activities: 'Field activities', forms: 'Forms', field: 'Field force', supply: 'Supply chain',
   expenses: 'Expenses', insights: 'Dashboard insights', build: 'Applying', done: 'Finished',
+  ...HR_STEP_LABEL,
 };
 
 const yn = (v: unknown): string => (v === true ? 'yes' : v === false ? 'no' : '—');
@@ -575,6 +625,100 @@ export function answersSummary(answers: Record<string, unknown> | null | undefin
   push('insights', [
     list(ins.crm, 20).length > 0 && `CRM tiles (${list(ins.crm, 20).length}): ${list(ins.crm, 20).join(', ')}`,
     list(ins.ffm, 20).length > 0 && `Field-force tiles (${list(ins.ffm, 20).length}): ${list(ins.ffm, 20).join(', ')}`,
+  ]);
+
+  // ── HRMS ──
+  // Counts rather than contents for the long lists: an operator reading this wants to know the client
+  // got through the step and what they chose, not forty department names.
+  const named = (v: unknown, max = 40): string[] =>
+    (Array.isArray(v) ? v.slice(0, max) : [])
+      .map((x) => clean((x as Record<string, unknown>)?.name ?? x, 60))
+      .filter(Boolean);
+
+  const org = a.hr_org ?? {};
+  push('hr_org', [
+    clean(org.entity_name, 120) && `Legal entity: ${clean(org.entity_name, 120)}`,
+    named(org.sites).length > 0 && `Sites (${named(org.sites).length}): ${named(org.sites).join(', ')}`,
+    named(org.departments).length > 0 && `Departments (${named(org.departments).length}): ${named(org.departments).join(', ')}`,
+    named(org.designations).length > 0 && `Designations (${named(org.designations).length}): ${named(org.designations).join(', ')}`,
+    clean(org.code_prefix, 16) && `Employee codes start with: ${clean(org.code_prefix, 16)}`,
+    org.source === 'ai' ? 'Structure drafted by KINI' : org.source === 'template' ? 'Structure from the industry template' : null,
+  ]);
+
+  const time = a.hr_time ?? {};
+  const leaveNames = named(time.leave_types, 12);
+  push('hr_time', [
+    clean(time.week_off, 40) && `Weekly off: ${clean(time.week_off, 40)}`,
+    named(time.shifts).length > 0 && `Shifts: ${named(time.shifts).join(', ')}`,
+    Number(time.grace_minutes) > 0 && `Late grace: ${Number(time.grace_minutes)} minutes`,
+    leaveNames.length > 0 && `Leave types (${leaveNames.length}): ${leaveNames.join(', ')}`,
+    time.overtime_paid !== undefined && `Overtime paid: ${yn(time.overtime_paid)}`,
+    Number(time.holidays) > 0 && `${Number(time.holidays)} holidays listed`,
+  ]);
+
+  const pay = a.hr_payroll ?? {};
+  push('hr_payroll', [
+    clean(pay.cycle, 20) && `Pay cycle: ${clean(pay.cycle, 20)}`,
+    clean(pay.cutoff, 20) && `Attendance cut-off: ${clean(pay.cutoff, 20)}`,
+    Number(pay.pay_day) > 0 && `Paid on day ${Number(pay.pay_day)}`,
+    list(pay.statutory, 10).length > 0 && `Statutory: ${list(pay.statutory, 10).join(', ')}`,
+    named(pay.components).length > 0 && `Salary components: ${named(pay.components).join(', ')}`,
+    clean(pay.default_regime, 10) && `Default tax regime: ${clean(pay.default_regime, 10)}`,
+  ]);
+
+  const life = a.hr_lifecycle ?? {};
+  push('hr_lifecycle', [
+    Number(life.probation_months) > 0 && `Probation: ${Number(life.probation_months)} months`,
+    Number(life.notice_days) > 0 && `Notice: ${Number(life.notice_days)} days`,
+    list(life.joining_documents, 20).length > 0 && `Joining documents (${list(life.joining_documents, 20).length}): ${list(life.joining_documents, 20).join(', ')}`,
+    list(life.exit_steps, 20).length > 0 && `Exit steps (${list(life.exit_steps, 20).length})`,
+  ]);
+
+  const priv = a.hr_privacy ?? {};
+  const audiences = priv.fields && typeof priv.fields === 'object' && !Array.isArray(priv.fields)
+    ? Object.entries(priv.fields as Record<string, unknown>).map(([f, who]) => `${f}: ${clean(who, 24)}`)
+    : [];
+  push('hr_privacy', [
+    audiences.length > 0 && `Who may see what — ${audiences.slice(0, 8).join('; ')}`,
+    priv.log_access !== undefined && `Every look at a sensitive field is logged: ${yn(priv.log_access)}`,
+  ]);
+
+  const hrField = a.hr_field ?? {};
+  push('hr_field', [
+    hrField.derive_attendance !== undefined && `Attendance comes from field check-ins: ${yn(hrField.derive_attendance)}`,
+    hrField.auto_link !== undefined && `Logins linked to employee records automatically: ${yn(hrField.auto_link)}`,
+    clean(hrField.leave_authority, 24) && `The leave balance that counts: ${clean(hrField.leave_authority, 24)}`,
+    Number(hrField.unrecorded_warn_at) > 0 && `A pay run warns at ${Number(hrField.unrecorded_warn_at)} unrecorded days`,
+    Array.isArray(hrField.fieldpay_bands) && hrField.fieldpay_bands.length > 0 && `${hrField.fieldpay_bands.length} Fieldpay bands`,
+  ]);
+
+  const tal = a.hr_talent ?? {};
+  push('hr_talent', [
+    list(tal.hiring_stages, 12).length > 0 && `Hiring stages: ${list(tal.hiring_stages, 12).join(' → ')}`,
+    clean(tal.review_cadence, 24) && `Reviews: ${clean(tal.review_cadence, 24)}`,
+    clean(tal.rating_scale, 24) && `Rating scale: ${clean(tal.rating_scale, 24)}`,
+    list(tal.course_categories, 12).length > 0 && `Learning: ${list(tal.course_categories, 12).join(', ')}`,
+    tal.track_successors !== undefined && `Succession tracked: ${yn(tal.track_successors)}`,
+    Number(tal.plan_months) > 0 && `Headcount planned ${Number(tal.plan_months)} months ahead`,
+  ]);
+
+  const work = a.hr_workplace ?? {};
+  push('hr_workplace', [
+    clean(work.survey_cadence, 24) && `Engagement surveys: ${clean(work.survey_cadence, 24)}`,
+    list(work.asset_categories, 20).length > 0 && `Assets issued: ${list(work.asset_categories, 20).join(', ')}`,
+    named(work.benefit_plans).length > 0 && `Benefit plans: ${named(work.benefit_plans).join(', ')}`,
+    clean(work.timesheet_grain, 24) && `Timesheets by: ${clean(work.timesheet_grain, 24)}`,
+    work.timesheet_approval !== undefined && `Timesheets approved by a manager: ${yn(work.timesheet_approval)}`,
+  ]);
+
+  const ctl = a.hr_control ?? {};
+  push('hr_control', [
+    named(ctl.agencies).length > 0 && `Contractor agencies: ${named(ctl.agencies).join(', ')}`,
+    ctl.wage_access !== undefined && `Earned-wage access: ${yn(ctl.wage_access)}`,
+    Number(ctl.wage_cap_pct) > 0 && `Up to ${Number(ctl.wage_cap_pct)}% of earned pay`,
+    named(ctl.kiosk_sites).length > 0 && `Kiosk sites: ${named(ctl.kiosk_sites).join(', ')}`,
+    list(ctl.verify_documents, 12).length > 0 && `Verified at joining: ${list(ctl.verify_documents, 12).join(', ')}`,
+    list(ctl.rule_families, 12).length > 0 && `Rules watched: ${list(ctl.rule_families, 12).join(', ')}`,
   ]);
 
   return out;
