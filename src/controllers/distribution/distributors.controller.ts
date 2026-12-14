@@ -5,6 +5,10 @@ import { AuthRequest } from '../../types';
 import { asyncHandler, ok, created, badRequest, notFound, isDemo } from '../../utils';
 import { audit } from '../../utils/audit';
 import { getDemoDistributors, getDemoLedger } from '../../utils/demoDistribution';
+import {
+  buildStatement, docsFrom, foldStatement, ageStatement, safeFilePart, Statement,
+} from '../../services/distribution/statement.service';
+import { statementToXlsx, statementToPdf } from '../../services/distribution/statementRender.service';
 
 const distributorSchema = z.object({
   name: z.string().min(1),
@@ -589,3 +593,74 @@ export const ageingPortfolio = asyncHandler(async (req: AuthRequest, res: Respon
 
   ok(res, { rows, summary });
 });
+
+// ── Account statement (item 7: "shareable in Excel / PDF format") ────────────
+// GET /api/v1/distribution/distributors/:id/statement?from=&to=&format=json|xlsx|pdf
+//
+// One builder, three representations — see services/distribution/statement.service.ts. The
+// dealer's own copy is the PDF; their accountant wants the Excel; the dashboard renders the
+// JSON on screen so a rep can read the balance without downloading anything.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export const statement = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  const format = String(req.query.format || 'json').toLowerCase();
+  if (!['json', 'xlsx', 'pdf'].includes(format)) return badRequest(res, 'format must be json, xlsx or pdf');
+  const from = req.query.from ? String(req.query.from) : null;
+  const to = req.query.to ? String(req.query.to) : null;
+  if (from && !DAY.test(from)) return badRequest(res, 'from must be YYYY-MM-DD');
+  if (to && !DAY.test(to)) return badRequest(res, 'to must be YYYY-MM-DD');
+  if (from && to && from > to) return badRequest(res, 'from must not be after to');
+
+  // The demo tenant renders the same way a real one does — otherwise "Download PDF" on the
+  // demo account hands back a JSON body with a .pdf name.
+  const st = isDemo(user)
+    ? demoStatement(req.params.id, from, to)
+    : await buildStatement(user.org_id, req.params.id, { from, to, clientId: user.client_id ?? null });
+  if (!st) return notFound(res, 'Dealer not found');
+
+  if (format === 'json') return ok(res, st);
+
+  const base = `statement-${safeFilePart(st.distributor.code || st.distributor.name)}-${st.period.to}`;
+  if (format === 'xlsx') {
+    const buf = await statementToXlsx(st);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${base}.xlsx"`);
+    return res.send(buf);
+  }
+  const buf = await statementToPdf(st);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${base}.pdf"`);
+  return res.send(buf);
+});
+
+/** The demo tenant has no dealers of its own, so the statement is built from fixed rows. */
+function demoStatement(id: string, from: string | null, to: string | null): Statement {
+  const end = to || new Date().toISOString().slice(0, 10);
+  const docs = docsFrom({
+    opening: { amount: 125_000, as_on: '2026-04-01' },
+    invoices: [
+      { invoice_no: 'INV-1041', issued_at: '2026-10-12', grand_total: 86_400, status: 'issued' },
+      { invoice_no: 'INV-1088', issued_at: '2026-11-05', grand_total: 142_300, status: 'issued' },
+    ],
+    payments: [
+      { payment_no: 'PAY-0231', received_at: '2026-10-28', amount: 125_000, mode: 'rtgs', reference: 'UTR9912', status: 'cleared' },
+      { payment_no: 'PAY-0266', received_at: '2026-11-20', amount: 60_000, mode: 'cheque', reference: '447812', status: 'pending' },
+    ],
+    returns: [{ return_no: 'RET-014', approved_at: '2026-11-08', total_value: 4_200, reason_code: 'damaged', status: 'credited' }],
+  });
+  const folded = foldStatement(docs, from, end);
+  const aged = ageStatement(docs, end);
+  return {
+    distributor: {
+      id, name: 'Demo Traders', code: 'DEMO-01', gstin: '29ABCDE1234F1Z5',
+      contact_name: 'Demo Dealer', contact_mobile: '9000000000', email: null,
+      region: 'South', credit_limit: 500_000, payment_terms_days: 30,
+    },
+    period: { from, to: end },
+    ...folded,
+    ageing: aged.ageing,
+    oldest_due_days: aged.oldest_due_days,
+    generated_at: new Date().toISOString(),
+  };
+}
