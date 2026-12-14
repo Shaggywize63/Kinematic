@@ -11,7 +11,7 @@ import { Router } from 'express';
 import { perRouteLimit } from '../middleware/security';
 import { agentFetchJobs, agentReportResult } from '../controllers/distribution/integrations.controller';
 import { withTallyIntegrationProject, withTallyPairProject } from '../middleware/withProject';
-import { agentPair, agentPairDiag, agentProfile, agentMasters, agentVouchers, agentCommandResult } from '../controllers/distribution/tally-onboarding.controller';
+import { agentPair, agentPairDiag, agentProfile, agentMasters, agentVouchers, agentInvoices, agentCommandResult } from '../controllers/distribution/tally-onboarding.controller';
 
 const router = Router();
 
@@ -35,6 +35,8 @@ router.post('/pair-diag',              pairLimit, withTallyPairProject, agentPai
 router.post('/jobs/:id/profile',        limit, withTallyIntegrationProject, agentProfile);
 router.post('/jobs/:id/masters',        limit, withTallyIntegrationProject, agentMasters);
 router.post('/jobs/:id/vouchers',       limit, withTallyIntegrationProject, agentVouchers);
+// Sales invoices raised in Tally itself (connector 0.5.4) — see agentInvoices.
+router.post('/jobs/:id/invoices',       limit, withTallyIntegrationProject, agentInvoices);
 router.post('/jobs/:id/command-result', limit, withTallyIntegrationProject, agentCommandResult);
 router.get('/jobs/:id',          limit, withTallyIntegrationProject, agentFetchJobs);
 router.post('/jobs/:id/result',  limit, withTallyIntegrationProject, agentReportResult);

@@ -75,6 +75,34 @@ async function pullVouchers(ctx, wantedCompany) {
   }
 }
 
+/** YYYY-MM-DD, `days` ago (0 = today), in UTC — the connector only ever sends whole days. */
+function dayOffset(days) {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Sales invoices raised in Tally itself, pushed up to Kinematic so the dealer's own
+ * Marketing Executive sees the bill (client feedback item 8). The window and the voucher-type
+ * pattern come from the server with the command, so widening either never needs a new
+ * connector build. Vouchers Kinematic pushed are filtered out on this PC — see listSalesVouchers.
+ */
+async function pullInvoices(ctx, wantedCompany, cmd = {}) {
+  const { cfg, log } = ctx;
+  const companies = await T.listCompanies(cfg.tally_url);
+  const company = companies.find(c => c.toLowerCase() === String(wantedCompany || '').toLowerCase()) || companies[0];
+  if (!company) throw new Error('No company is open in Tally');
+  const to = cmd.to || dayOffset(0);
+  const from = cmd.from || dayOffset(Number(cmd.days) > 0 ? Number(cmd.days) : 30);
+  const vouchers = await T.listSalesVouchers(cfg.tally_url, company, { from, to, typePattern: cmd.voucher_type_pattern });
+  log(`  pulled ${vouchers.length} Tally sales voucher(s) from "${company}" for ${from}..${to}`);
+  const url = endpoint(cfg, '/invoices');
+  const meta = { company, from, to };
+  if (vouchers.length === 0) { await postJson(url, { ...meta, items: [], final: true }); return; }
+  for (let i = 0; i < vouchers.length; i += BATCH) {
+    await postJson(url, { ...meta, items: vouchers.slice(i, i + BATCH), final: i + BATCH >= vouchers.length });
+  }
+}
+
 async function handleCommand(ctx, cmd, serverCompany) {
   const { cfg, log } = ctx;
   let result;
@@ -84,6 +112,9 @@ async function handleCommand(ctx, cmd, serverCompany) {
       result = { ok: true };
     } else if (cmd.type === 'pull_vouchers') {
       await pullVouchers(ctx, serverCompany);
+      result = { ok: true };
+    } else if (cmd.type === 'pull_invoices') {
+      await pullInvoices(ctx, serverCompany, cmd);
       result = { ok: true };
     } else if (cmd.type === 'tally_xml' && typeof cmd.xml === 'string') {
       const r = T.parseImportResponse(await T.tallyPost(cfg.tally_url, cmd.xml));
@@ -142,4 +173,4 @@ async function cycle(ctx) {
 
 const newContext = (cfg, log) => ({ cfg, log, done: new Set(), lastProfileAt: 0 });
 
-module.exports = { VERSION, collectProfile, sendProfile, pullMasters, pullVouchers, cycle, newContext };
+module.exports = { VERSION, collectProfile, sendProfile, pullMasters, pullVouchers, pullInvoices, cycle, newContext };

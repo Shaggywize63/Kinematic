@@ -21,9 +21,17 @@ async function tallyPost(tallyUrl, xml, timeoutMs = 60000) {
   return body;
 }
 
-function collectionRequest({ id, type, fetch: fields, company }) {
+/**
+ * `from` / `to` are YYYY-MM-DD and become Tally's SVFROMDATE / SVTODATE (YYYYMMDD), which
+ * is what bounds a Voucher collection. Without them Tally exports every voucher in the
+ * company, which on a years-old book is both enormous and slow.
+ */
+const tallyDate = (d) => String(d || '').replace(/-/g, '').slice(0, 8);
+
+function collectionRequest({ id, type, fetch: fields, company, from, to }) {
+  const range = from && to ? `<SVFROMDATE>${tallyDate(from)}</SVFROMDATE><SVTODATE>${tallyDate(to)}</SVTODATE>` : '';
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>
-<BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>${company ? `<SVCURRENTCOMPANY>${xmlEscape(company)}</SVCURRENTCOMPANY>` : ''}</STATICVARIABLES>
+<BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>${company ? `<SVCURRENTCOMPANY>${xmlEscape(company)}</SVCURRENTCOMPANY>` : ''}${range}</STATICVARIABLES>
 <TDL><TDLMESSAGE><COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>${type}</TYPE><FETCH>${fields.join(',')}</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
 }
 
@@ -194,4 +202,113 @@ function parseImportResponse(xml, opts = {}) {
   return { ok: true, tally_voucher_id: lastVchId || undefined };
 }
 
-module.exports = { stockItemPrices, parseSignedAmount, tallyPost, listCompanies, listLedgers, listGroups, listVoucherTypes, listStockItems, listVouchers, partiesFrom, parseImportResponse };
+
+/** Tally writes voucher dates as YYYYMMDD; everything downstream wants YYYY-MM-DD. */
+function isoDate(s) {
+  const raw = String(s || '').trim();
+  const ymd = /^(\d{4})(\d{2})(\d{2})$/.exec(raw);
+  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const dmy = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(raw);
+  if (dmy) {
+    const m = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(dmy[2].toLowerCase());
+    if (m >= 0) return `${dmy[3]}-${String(m + 1).padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+/**
+ * Every ledger leg of a voucher. Tally names the list ALLLEDGERENTRIES.LIST or
+ * LEDGERENTRIES.LIST depending on the export; take the first that has rows rather than
+ * both, or a voucher that carries both would have every leg counted twice.
+ */
+function ledgerEntriesOf(inner) {
+  for (const tag of ['ALLLEDGERENTRIES.LIST', 'LEDGERENTRIES.LIST']) {
+    const rows = blocks(inner, tag);
+    if (rows.length) {
+      return rows.map(e => ({ ledger: child(e.inner, 'LEDGERNAME'), amount: parseSignedAmount(child(e.inner, 'AMOUNT')) }));
+    }
+  }
+  return [];
+}
+
+/**
+ * The invoice total. Tally's own <AMOUNT> on a voucher collection is unreliable, so the
+ * figure is taken from the PARTY's ledger entry, which on a sales voucher is the whole
+ * bill. It is a debit on the party (negative in Tally's sign convention), so the absolute
+ * value is what the dealer was billed. Falls back to the sum of the positive (credit) legs
+ * when the party leg is missing, then to <AMOUNT>.
+ */
+function voucherAmount(inner, partyLedger) {
+  const entries = ledgerEntriesOf(inner);
+  const party = entries.find(e => e.ledger && partyLedger && e.ledger.toLowerCase() === String(partyLedger).toLowerCase());
+  if (party && party.amount) return Math.abs(party.amount);
+  const credits = entries.filter(e => e.amount > 0).reduce((s, e) => s + e.amount, 0);
+  if (credits > 0) return Math.round(credits * 100) / 100;
+  return parseAmount(child(inner, 'AMOUNT'));
+}
+
+/** The stock lines of a voucher, from whichever inventory list this export used. */
+function inventoryOf(inner) {
+  for (const tag of ['ALLINVENTORYENTRIES.LIST', 'INVENTORYENTRIES.LIST']) {
+    const rows = blocks(inner, tag);
+    if (!rows.length) continue;
+    return rows.map(e => ({
+      name: child(e.inner, 'STOCKITEMNAME'),
+      qty: String(child(e.inner, 'BILLEDQTY') || child(e.inner, 'ACTUALQTY') || '').trim(),
+      rate: String(child(e.inner, 'RATE') || '').trim(),
+      amount: Math.abs(parseSignedAmount(child(e.inner, 'AMOUNT'))),
+    })).filter(i => i.name);
+  }
+  return [];
+}
+
+const KIN_REMOTE = /^KIN-(ORD|INV|RET|PAY)-/i;
+
+/**
+ * Sales vouchers raised in Tally itself, for the window [from, to] (YYYY-MM-DD).
+ *
+ * Two filters matter and both are applied HERE, on the PC, so nothing extra ever leaves it:
+ *  - only vouchers whose type looks like a sales bill (`typePattern`, default /sales/i, so a
+ *    client whose voucher type is "GST Sales" or "Tax Invoice" is covered by configuring it);
+ *  - never a voucher Kinematic itself pushed (REMOTEID "KIN-..."), or the invoice we sent to
+ *    Tally would come straight back as a second invoice.
+ */
+async function listSalesVouchers(url, company, opts = {}) {
+  const { from, to, typePattern } = opts;
+  const re = typePattern instanceof RegExp ? typePattern : new RegExp(typePattern || 'sales', 'i');
+  const xml = await tallyPost(url, collectionRequest({
+    id: 'KinSalesVouchers', type: 'Voucher', company, from, to,
+    fetch: ['Date', 'VoucherNumber', 'VoucherTypeName', 'PartyLedgerName', 'PartyName', 'Reference',
+      'Narration', 'Amount', 'MasterId', 'GUID', 'RemoteId', 'IsCancelled', 'IsOptional',
+      'LedgerEntries', 'AllLedgerEntries', 'AllInventoryEntries'],
+  }), 120000);
+  const out = [];
+  for (const b of blocks(xml, 'VOUCHER')) {
+    const vchType = child(b.inner, 'VOUCHERTYPENAME');
+    if (!re.test(vchType)) continue;
+    const remoteId = (b.attrs.REMOTEID || child(b.inner, 'REMOTEID') || '').trim();
+    if (KIN_REMOTE.test(remoteId)) continue;             // ours — already an invoice in Kinematic
+    if (/^yes$/i.test(child(b.inner, 'ISOPTIONAL') || '')) continue;   // an optional voucher is not a bill
+    const party = child(b.inner, 'PARTYLEDGERNAME') || child(b.inner, 'PARTYNAME');
+    if (!party) continue;
+    const masterId = child(b.inner, 'MASTERID') || b.attrs.REMOTEID || child(b.inner, 'GUID');
+    if (!masterId) continue;                              // nothing stable to dedupe on
+    out.push({
+      master_id: String(masterId).slice(0, 100),
+      tally_guid: child(b.inner, 'GUID'),
+      voucher_no: child(b.inner, 'VOUCHERNUMBER'),
+      vch_type: vchType,
+      date: isoDate(child(b.inner, 'DATE')),
+      party_name: party,
+      reference: child(b.inner, 'REFERENCE'),
+      narration: child(b.inner, 'NARRATION'),
+      amount: voucherAmount(b.inner, party),
+      is_cancelled: /^yes$/i.test(child(b.inner, 'ISCANCELLED') || ''),
+      items: inventoryOf(b.inner).slice(0, 200),
+    });
+  }
+  return out;
+}
+
+module.exports = { stockItemPrices, parseSignedAmount, isoDate, voucherAmount, tallyPost, listCompanies, listLedgers, listGroups, listVoucherTypes, listStockItems, listVouchers, listSalesVouchers, partiesFrom, parseImportResponse };

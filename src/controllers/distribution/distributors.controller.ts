@@ -445,15 +445,30 @@ async function computeBilling(orgId: string, distributorId?: string): Promise<Ma
     .select('distributor_id, amount, status, bounced_at')
     .eq('org_id', orgId).not('distributor_id', 'is', null).limit(10000);
   if (distributorId) payQ = payQ.eq('distributor_id', distributorId);
-  const [{ data: invoices }, { data: payments }, opening] = await Promise.all([
-    invQ, payQ, loadOpeningBalances(orgId, distributorId),
+  // Bills raised in TALLY itself and pulled through (client feedback item 8). Most clients
+  // invoice from Tally, so without these a dealer's outstanding stops at the carry-forward.
+  // A tenant whose database has not run migrations/tally_invoice_pull.sql has no such table;
+  // the error yields no rows and billing is exactly what it was before.
+  let tallyQ = supabaseAdmin.from('tally_invoices')
+    .select('distributor_id, voucher_date, amount')
+    .eq('org_id', orgId).not('distributor_id', 'is', null).eq('is_cancelled', false).limit(10000);
+  if (distributorId) tallyQ = tallyQ.eq('distributor_id', distributorId);
+
+  const [{ data: invoices }, { data: payments }, { data: tallyInvoices }, opening] = await Promise.all([
+    invQ, payQ, tallyQ, loadOpeningBalances(orgId, distributorId),
   ]);
 
   const invByDist = new Map<string, { issued_at: string; grand_total: number }[]>();
+  const addInvoice = (distId: string, issued_at: string, total: number) => {
+    const arr = invByDist.get(distId) || [];
+    arr.push({ issued_at, grand_total: total });
+    invByDist.set(distId, arr);
+  };
   for (const iv of (invoices as any[]) || []) {
-    const arr = invByDist.get(iv.distributor_id) || [];
-    arr.push({ issued_at: iv.issued_at, grand_total: Number(iv.grand_total) || 0 });
-    invByDist.set(iv.distributor_id, arr);
+    addInvoice(iv.distributor_id, iv.issued_at, Number(iv.grand_total) || 0);
+  }
+  for (const tv of (tallyInvoices as any[]) || []) {
+    addInvoice(tv.distributor_id, tv.voucher_date ?? '', Number(tv.amount) || 0);
   }
   const paidByDist = new Map<string, number>();
   for (const p of (payments as any[]) || []) {

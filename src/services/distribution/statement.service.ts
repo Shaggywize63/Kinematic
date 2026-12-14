@@ -153,6 +153,8 @@ export function docsFrom(opts: {
   invoices?: { invoice_no?: string | null; issued_at?: string | null; grand_total?: unknown; status?: string | null }[];
   payments?: { payment_no?: string | null; received_at?: string | null; amount?: unknown; mode?: string | null; reference?: string | null; status?: string | null; bounced_at?: string | null }[];
   returns?: { return_no?: string | null; approved_at?: string | null; created_at?: string | null; total_value?: unknown; reason_code?: string | null; status?: string | null }[];
+  /** Bills raised in Tally itself and pulled through (item 8). See services/.../tally.invoicePull.ts. */
+  tallyInvoices?: { voucher_no?: string | null; voucher_date?: string | null; amount?: unknown; is_cancelled?: unknown; voucher_type?: string | null }[];
 }): StatementDoc[] {
   const docs: StatementDoc[] = [];
 
@@ -196,6 +198,20 @@ export function docsFrom(opts: {
         .filter(Boolean).join(' '),
       debit: 0,
       credit: round2(Number(p.amount) || 0),
+    });
+  }
+
+  for (const tv of opts.tallyInvoices || []) {
+    // A voucher cancelled in Tally is no longer a bill — it must drop out of the dues the
+    // same way a cancelled Kinematic invoice does.
+    if (tv.is_cancelled === true || String(tv.is_cancelled ?? '').toLowerCase() === 'yes') continue;
+    docs.push({
+      date: asDay(tv.voucher_date),
+      type: 'invoice',
+      ref: tv.voucher_no || '—',
+      particulars: 'Sales invoice (Tally)',
+      debit: round2(Number(tv.amount) || 0),
+      credit: 0,
     });
   }
 
@@ -245,12 +261,19 @@ export async function buildStatement(orgId: string, distributorId: string, opts:
       .eq('org_id', orgId).eq('distributor_id', distributorId).limit(10_000),
   ]);
 
+  // Bills raised in Tally (item 8). A tenant whose database has not run the migration has
+  // no such table: the error is swallowed and the statement is exactly what it was before.
+  const { data: tallyInvoices } = await supabaseAdmin.from('tally_invoices')
+    .select('voucher_no, voucher_date, amount, is_cancelled, voucher_type')
+    .eq('org_id', orgId).eq('distributor_id', distributorId).limit(10_000);
+
   const d = dist as Record<string, any>;  // eslint-disable-line @typescript-eslint/no-explicit-any
   const docs = docsFrom({
     opening: d.opening_balance ? { amount: Number(d.opening_balance), as_on: d.opening_balance_as_on ?? null } : null,
     invoices: (invoices as any[]) || [],    // eslint-disable-line @typescript-eslint/no-explicit-any
     payments: (payments as any[]) || [],    // eslint-disable-line @typescript-eslint/no-explicit-any
     returns: (returns as any[]) || [],      // eslint-disable-line @typescript-eslint/no-explicit-any
+    tallyInvoices: (tallyInvoices as any[]) || [],   // eslint-disable-line @typescript-eslint/no-explicit-any
   });
 
   const folded = foldStatement(docs, from, to);

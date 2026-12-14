@@ -76,6 +76,23 @@ and cancellations are recognised directly (older connectors are handled on the s
 The ledgers named in the integration must exist in the Tally company; the dashboard checklist finds
 missing ones and can create them with one click.
 
+## What comes back from Tally
+
+The bridge is two-way. Besides the result of each push, the connector can be asked to read
+from Tally — always on a command from Kinematic, never on its own schedule:
+
+| Pull | What it reads | Why |
+|---|---|---|
+| **Pull from Tally** (masters) | Sundry Debtor ledgers and stock items, with GSTIN, address, credit limit / period and the opening & closing balance | Links a Tally party to a Kinematic dealer and carries the dealer's balance forward, so a client that has traded in Tally for years does not start at zero. |
+| **Pull order status** (vouchers) | Only the vouchers Kinematic pushed (`REMOTEID` "KIN-…"): voucher number, master id, cancelled or present | Two-way order status: Kinematic shows the Tally voucher number and notices a voucher cancelled in Tally. |
+| **Pull invoices** *(connector 0.5.4)* | Sales vouchers raised **in Tally itself**, for a date window: party, voucher number and date, amount, stock lines | Most clients bill from Tally, not Kinematic. The bill is matched to the dealer and shown to that dealer's Marketing Executive, and it counts towards the dealer's dues and their account statement. |
+
+**Pull invoices never sends back an invoice Kinematic pushed.** A voucher whose `REMOTEID`
+starts with `KIN-` is filtered out on this PC, so a bill can never round-trip into a duplicate.
+Receipts, optional vouchers and voucher types that do not look like a sales bill are left out
+too; the pattern that decides what counts as a sales bill is configured in Kinematic, so a
+company whose voucher type is "GST Sales" or "Tax Invoice" needs no new connector build.
+
 ## Privacy
 
 The connector talks only to the Kinematic API (the URLs in `config.json`) and to your
