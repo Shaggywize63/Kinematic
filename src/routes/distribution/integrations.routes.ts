@@ -18,7 +18,8 @@ import {
   syncLog,
 } from '../../controllers/distribution/integrations.controller';
 import {
-  createPairingCode, getHealth, createMissingLedgers, requestMasterPull, requestVoucherPull, listMasters, actOnMasters,
+  createPairingCode, getHealth, createMissingLedgers, requestMasterPull, requestVoucherPull, requestInvoicePull, listPulledInvoices, listMasters, actOnMasters,
+  applyMasterBalances,
 } from '../../controllers/distribution/tally-onboarding.controller';
 
 const router = Router();
@@ -40,8 +41,13 @@ router.post('/:id/create-ledgers',    createMissingLedgers);
 router.post('/:id/pull-masters',      requestMasterPull);
 // Fetch-back half of two-way order sync: pull voucher/order status from Tally.
 router.post('/:id/pull-vouchers',     requestVoucherPull);
+// Invoices raised in TALLY itself, pulled through to the dealer's rep (item 8).
+router.post('/:id/pull-invoices',     requestInvoicePull);
+router.get('/:id/invoices',            listPulledInvoices);
 router.get('/:id/masters',            listMasters);
 router.post('/:id/masters/act',       actOnMasters);
+// Carry Tally's ledger balances onto dealers that are already linked (opening balance).
+router.post('/:id/apply-balances',    applyMasterBalances);
 // On-demand push of a single dealer's ledger to Tally (Create or Alter).
 router.post('/:id/push/distributor/:distributorId', pushDistributorNow);
 router.get('/:id/events',             listIntegrationEvents);

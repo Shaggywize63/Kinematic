@@ -147,3 +147,155 @@ test('stock item prices: latest standard selling rate and MRP; absent stays abse
   assert.deepStrictEqual(T.stockItemPrices(inner), { rate: 1450, mrp: 1800 });
   assert.deepStrictEqual(T.stockItemPrices('<NAME>Ash Gourd</NAME>'), {});
 });
+
+// ── Sales-invoice pull-through (client feedback item 8) ─────────────────────
+// Invoices raised in Tally itself have to reach the dealer's Marketing Executive.
+// Everything the connector must get right happens on this PC: the window, the
+// voucher-type filter, and above all NOT sending back the invoices Kinematic pushed.
+const SALES_VOUCHERS = `<ENVELOPE><COLLECTION>
+  <VOUCHER REMOTEID="" VCHTYPE="Sales"><DATE>20261114</DATE><VOUCHERNUMBER>S/1042</VOUCHERNUMBER><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+    <PARTYLEDGERNAME>Sharma Traders</PARTYLEDGERNAME><MASTERID>8801</MASTERID><GUID>v-1</GUID><ISCANCELLED>No</ISCANCELLED>
+    <NARRATION>Seed order</NARRATION><REFERENCE>PO-9</REFERENCE>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sharma Traders</LEDGERNAME><AMOUNT>-11800.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales Account</LEDGERNAME><AMOUNT>10000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Output IGST</LEDGERNAME><AMOUNT>1800.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+    <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>TMT Bar 12mm</STOCKITEMNAME><BILLEDQTY>10 Kgs</BILLEDQTY><RATE>1000.00/Kgs</RATE><AMOUNT>-10000.00</AMOUNT></ALLINVENTORYENTRIES.LIST>
+  </VOUCHER>
+  <VOUCHER REMOTEID="KIN-INV-11111111-1111-4111-8111-111111111111" VCHTYPE="Sales"><DATE>20261115</DATE><VOUCHERNUMBER>S/1043</VOUCHERNUMBER><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+    <PARTYLEDGERNAME>Sharma Traders</PARTYLEDGERNAME><MASTERID>8802</MASTERID><ISCANCELLED>No</ISCANCELLED>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sharma Traders</LEDGERNAME><AMOUNT>-5000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+  </VOUCHER>
+  <VOUCHER VCHTYPE="Receipt"><DATE>20261116</DATE><VOUCHERNUMBER>R/7</VOUCHERNUMBER><VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>
+    <PARTYLEDGERNAME>Sharma Traders</PARTYLEDGERNAME><MASTERID>8803</MASTERID>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sharma Traders</LEDGERNAME><AMOUNT>4000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+  </VOUCHER>
+  <VOUCHER VCHTYPE="GST Sales"><DATE>20261117</DATE><VOUCHERNUMBER>GS/4</VOUCHERNUMBER><VOUCHERTYPENAME>GST Sales</VOUCHERTYPENAME>
+    <PARTYLEDGERNAME>Verma Agro</PARTYLEDGERNAME><MASTERID>8804</MASTERID><ISCANCELLED>Yes</ISCANCELLED>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Verma Agro</LEDGERNAME><AMOUNT>-2360.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+  </VOUCHER>
+  <VOUCHER VCHTYPE="Sales"><DATE>20261118</DATE><VOUCHERNUMBER>S/1044</VOUCHERNUMBER><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+    <PARTYLEDGERNAME>Verma Agro</PARTYLEDGERNAME><MASTERID>8805</MASTERID><ISOPTIONAL>Yes</ISOPTIONAL>
+    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Verma Agro</LEDGERNAME><AMOUNT>-999.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+  </VOUCHER>
+</COLLECTION></ENVELOPE>`;
+
+async function tallyWithSales() {
+  const imports = [];
+  const requests = [];
+  const s = await listen(async (req, res) => {
+    const b = await body(req);
+    requests.push(b);
+    const id = /<ID>(\w+)<\/ID>/.exec(b);
+    res.setHeader('Content-Type', 'text/xml');
+    if (id && id[1] === 'KinSalesVouchers') return res.end(SALES_VOUCHERS);
+    if (id) return res.end(FAKE_TALLY[id[1]]);
+    imports.push(b);
+    res.end('<RESPONSE><CREATED>1</CREATED><ERRORS>0</ERRORS></RESPONSE>');
+  });
+  s.imports = imports; s.requests = requests;
+  return s;
+}
+
+test('listSalesVouchers: only real sales bills, never the ones Kinematic pushed', async () => {
+  const tally = await tallyWithSales();
+  const rows = await T.listSalesVouchers(url(tally), 'Gomant Traders & Co', { from: '2026-11-01', to: '2026-11-30' });
+
+  // S/1043 is ours (KIN-INV-...), R/7 is a receipt, S/1044 is an optional voucher.
+  assert.deepStrictEqual(rows.map(r => r.voucher_no), ['S/1042', 'GS/4']);
+
+  const inv = rows[0];
+  assert.deepStrictEqual(
+    [inv.master_id, inv.date, inv.party_name, inv.amount, inv.is_cancelled, inv.vch_type],
+    ['8801', '2026-11-14', 'Sharma Traders', 11800, false, 'Sales'],
+  );
+  assert.strictEqual(inv.narration, 'Seed order');
+  assert.strictEqual(inv.reference, 'PO-9');
+  assert.deepStrictEqual(inv.items, [{ name: 'TMT Bar 12mm', qty: '10 Kgs', rate: '1000.00/Kgs', amount: 10000 }]);
+
+  // "GST Sales" matches the default /sales/i, and a cancelled bill is reported as cancelled
+  // rather than dropped — the dealer's dues have to come back down.
+  assert.deepStrictEqual([rows[1].vch_type, rows[1].is_cancelled, rows[1].amount], ['GST Sales', true, 2360]);
+
+  // The window reached Tally as SVFROMDATE / SVTODATE, or Tally would export the whole book.
+  const req = tally.requests.find(r => r.includes('KinSalesVouchers'));
+  assert.match(req, /<SVFROMDATE>20261101<\/SVFROMDATE><SVTODATE>20261130<\/SVTODATE>/);
+  tally.close();
+});
+
+test('listSalesVouchers: the voucher-type pattern is configurable from the server', async () => {
+  const tally = await tallyWithSales();
+  const only = await T.listSalesVouchers(url(tally), 'c', { from: '2026-11-01', to: '2026-11-30', typePattern: '^GST Sales$' });
+  assert.deepStrictEqual(only.map(r => r.voucher_no), ['GS/4']);
+  tally.close();
+});
+
+test('voucherAmount: the party leg wins, then the credit legs, then <AMOUNT>', () => {
+  const party = '<ALLLEDGERENTRIES.LIST><LEDGERNAME>P</LEDGERNAME><AMOUNT>-1180.00</AMOUNT></ALLLEDGERENTRIES.LIST>';
+  const sales = '<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales</LEDGERNAME><AMOUNT>1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>';
+  const gst = '<ALLLEDGERENTRIES.LIST><LEDGERNAME>IGST</LEDGERNAME><AMOUNT>180.00</AMOUNT></ALLLEDGERENTRIES.LIST>';
+  assert.strictEqual(T.voucherAmount(party + sales + gst, 'P'), 1180);
+  assert.strictEqual(T.voucherAmount(sales + gst, 'P'), 1180);                 // party leg absent
+  assert.strictEqual(T.voucherAmount('<AMOUNT>-750.00</AMOUNT>', 'P'), 750);   // nothing but the header amount
+  // A voucher carrying BOTH list spellings must not have its legs counted twice.
+  const both = sales + gst + '<LEDGERENTRIES.LIST><LEDGERNAME>Sales</LEDGERNAME><AMOUNT>1000.00</AMOUNT></LEDGERENTRIES.LIST>';
+  assert.strictEqual(T.voucherAmount(both, 'P'), 1180);
+});
+
+test('isoDate accepts every shape Tally writes, and nothing else', () => {
+  assert.strictEqual(T.isoDate('20261114'), '2026-11-14');
+  assert.strictEqual(T.isoDate('2026-11-14T00:00:00Z'), '2026-11-14');
+  assert.strictEqual(T.isoDate('5-Apr-2026'), '2026-04-05');
+  assert.strictEqual(T.isoDate('rubbish'), '');
+  assert.strictEqual(T.isoDate(''), '');
+});
+
+test('cycle: pull_invoices posts the window and the vouchers to Kinematic', async () => {
+  const tally = await tallyWithSales();
+  const posts = [];
+  let sent = false;
+  const api = await listen(async (req, res) => {
+    const b = await body(req);
+    const path = new URL(req.url, 'http://x').pathname;
+    const j = (o) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
+    if (req.method === 'GET') {
+      const commands = sent ? [] : [{ id: 'c9', type: 'pull_invoices', from: '2026-11-01', to: '2026-11-30' }];
+      sent = true;
+      return j({ ok: true, company_name: 'Gomant Traders & Co', jobs: [], commands });
+    }
+    posts.push({ path, body: JSON.parse(b) });
+    j({ ok: true });
+  });
+  const cfg = { tally_url: url(tally), polling_endpoint: `${url(api)}/api/v1/integrations/tally/jobs/abc?key=k`, report_endpoint: `${url(api)}/api/v1/integrations/tally/jobs/abc/result?key=k` };
+  const ctx = A.newContext(cfg, () => {});
+  await A.cycle(ctx);
+
+  const inv = posts.filter(p => p.path.endsWith('/invoices'));
+  assert.strictEqual(inv.length, 1);
+  assert.deepStrictEqual([inv[0].body.from, inv[0].body.to, inv[0].body.final], ['2026-11-01', '2026-11-30', true]);
+  assert.strictEqual(inv[0].body.company, 'Gomant Traders & Co');
+  assert.deepStrictEqual(inv[0].body.items.map(i => i.voucher_no), ['S/1042', 'GS/4']);
+
+  const ack = posts.find(p => p.path.endsWith('/command-result'));
+  assert.deepStrictEqual([ack.body.command_id, ack.body.ok], ['c9', true]);
+  tally.close(); api.close();
+});
+
+test('pull_invoices with no window defaults to the last 30 days and still reports in', async () => {
+  const tally = await tallyWithSales();
+  const posts = [];
+  const api = await listen(async (req, res) => {
+    const b = await body(req);
+    const j = (o) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
+    if (req.method === 'GET') return j({ ok: true, jobs: [], commands: [] });
+    posts.push({ path: new URL(req.url, 'http://x').pathname, body: JSON.parse(b) });
+    j({ ok: true });
+  });
+  const cfg = { tally_url: url(tally), polling_endpoint: `${url(api)}/api/v1/integrations/tally/jobs/abc?key=k`, report_endpoint: `${url(api)}/x` };
+  await A.pullInvoices(A.newContext(cfg, () => {}), 'Gomant Traders & Co', {});
+
+  const [post] = posts.filter(p => p.path.endsWith('/invoices'));
+  const days = (Date.parse(post.body.to) - Date.parse(post.body.from)) / 86400000;
+  assert.strictEqual(days, 30);
+  assert.strictEqual(post.body.final, true);
+  tally.close(); api.close();
+});

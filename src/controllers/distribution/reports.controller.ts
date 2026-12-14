@@ -308,8 +308,17 @@ export const dsrReport = asyncHandler(async (req: AuthRequest, res: Response) =>
     .gte('received_at', dayStart).lt('received_at', dayEnd)
     .neq('status', 'bounced');
   const byMode: Record<string, number> = {};
-  (pays || []).forEach((p: any) => { byMode[p.mode] = (byMode[p.mode] || 0) + num(p.amount); });
-  const collection = ['cash', 'upi', 'cheque', 'credit', 'part_payment'].map((mode) => ({ mode, amount: Math.round((byMode[mode] || 0) * 100) / 100 }));
+  // Rows written outside the app (a Tally pull, an import) carry 'CHEQUE' / 'UPI' in
+  // caps, and a case-sensitive key dropped them from the rep's own summary.
+  (pays || []).forEach((p: any) => {
+    const m = String(p.mode ?? '').toLowerCase();
+    byMode[m] = (byMode[m] || 0) + num(p.amount);
+  });
+  // Report the known modes in a stable order, plus any other mode actually collected
+  // today — a hard-coded five silently dropped RTGS from the rep's own summary.
+  const KNOWN_MODES = ['cash', 'upi', 'cheque', 'rtgs', 'credit', 'part_payment'];
+  const collection = [...KNOWN_MODES, ...Object.keys(byMode).filter(m => !KNOWN_MODES.includes(m)).sort()]
+    .map((mode) => ({ mode, amount: Math.round((byMode[mode] || 0) * 100) / 100 }));
   const totalCollection = Object.values(byMode).reduce((n, v) => n + v, 0);
 
   // Top-5 shops by sale.

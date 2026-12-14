@@ -16,7 +16,9 @@ const paymentSchema = z.object({
   // nullish: an app that serializes nulls sends `"outlet_id": null` for a dealer payment.
   outlet_id: z.string().uuid().nullish(),
   distributor_id: z.string().uuid().nullish(),
-  mode: z.enum(['cash', 'upi', 'cheque', 'credit_adjustment']),
+  // RTGS/NEFT arrive as a bank transfer the dealer has already made; the UTR in
+  // `reference` is what reconciles it against the bank statement, so it is required.
+  mode: z.enum(['cash', 'upi', 'cheque', 'rtgs', 'credit_adjustment']),
   amount: z.number().positive().max(100000000),
   reference: z.string().optional(),
   cheque_bank: z.string().optional(),
@@ -48,7 +50,8 @@ export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
   let q = supabaseAdmin.from('payments').select('*').eq('org_id', user.org_id).order('received_at', { ascending: false }).limit(100);
   if (req.query.outlet_id)      q = q.eq('outlet_id', req.query.outlet_id as string);
   if (req.query.distributor_id) q = q.eq('distributor_id', req.query.distributor_id as string);
-  if (req.query.mode)           q = q.eq('mode', req.query.mode as string);
+  // Match case-insensitively: rows written outside the app carry 'CHEQUE' / 'UPI' in caps.
+  if (req.query.mode)           q = q.ilike('mode', String(req.query.mode));
   if (req.query.status)         q = q.eq('status', req.query.status as string);
   const { data, error } = await q;
   if (error) return badRequest(res, error.message);
@@ -67,6 +70,12 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     if (!isOurUploadUrl(parsed.data.cheque_image_url, user.org_id, 'cheque')) {
       return badRequest(res, 'cheque_image_url must be a signed-upload URL we issued');
     }
+  }
+
+  // An RTGS receipt without its UTR cannot be matched to the bank statement, which is
+  // the whole point of recording the mode separately from cash.
+  if (parsed.data.mode === 'rtgs' && !parsed.data.reference?.trim()) {
+    return badRequest(res, 'The UTR number is required for an RTGS payment (send it as `reference`)');
   }
 
   // UPI proof image is optional, but when supplied it must come from our

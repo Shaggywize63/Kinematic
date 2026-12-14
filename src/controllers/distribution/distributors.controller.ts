@@ -5,6 +5,10 @@ import { AuthRequest } from '../../types';
 import { asyncHandler, ok, created, badRequest, notFound, isDemo } from '../../utils';
 import { audit } from '../../utils/audit';
 import { getDemoDistributors, getDemoLedger } from '../../utils/demoDistribution';
+import {
+  buildStatement, docsFrom, foldStatement, ageStatement, safeFilePart, Statement,
+} from '../../services/distribution/statement.service';
+import { statementToXlsx, statementToPdf } from '../../services/distribution/statementRender.service';
 
 const distributorSchema = z.object({
   name: z.string().min(1),
@@ -26,6 +30,11 @@ const distributorSchema = z.object({
   city_id: z.string().uuid().optional(),
   salesman_id: z.string().uuid().nullable().optional(),  // the sales rep this dealer belongs to
   is_active: z.boolean().optional(),
+  // What the dealer owed before Kinematic. Normally carried over from Tally, but an
+  // admin can type it in for a dealer that is not in Tally. Negative = the dealer
+  // holds an advance with us.
+  opening_balance: z.number().optional(),
+  opening_balance_as_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
 });
 
 /** Search name, code, legal name, GSTIN and city. Characters that are PostgREST filter syntax are
@@ -124,12 +133,18 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
   if (isDemo(user)) return created(res, { id: 'demo-new-dist', ...req.body });
   const parsed = distributorSchema.safeParse(req.body);
   if (!parsed.success) return badRequest(res, 'Validation failed', parsed.error.errors);
-  const { data, error } = await supabaseAdmin.from('distributors').insert({
+  const row: Record<string, unknown> = {
     ...parsed.data,
     org_id: user.org_id,
     client_id: user.client_id ?? null,
     created_by: user.id,
-  }).select().single();
+  };
+  // A balance typed on the form is 'manual', so a later Tally carry-over leaves it alone.
+  if (parsed.data.opening_balance !== undefined) {
+    row.opening_balance_source = 'manual';
+    row.opening_balance_at = new Date().toISOString();
+  }
+  const { data, error } = await supabaseAdmin.from('distributors').insert(row).select().single();
   if (error) return badRequest(res, error.message);
   await audit(req, 'distributor.create', 'distributors', data.id, null, data);
   created(res, data, 'Distributor created');
@@ -243,6 +258,109 @@ export const bulkImport = asyncHandler(async (req: AuthRequest, res: Response) =
   return ok(res, { created: 0, skipped, total: rowsIn.length, errors });
 });
 
+// ── Bulk opening-balance upload ─────────────────────────────────────────────
+// The dealers are already here (3,000+ of them came over from Tally), so the CSV
+// dealer import above skips every row as "already exists". This takes a sheet of
+// name/code + balance and UPDATES the dealers that match, which is how a client
+// loads its carry-forward figures without waiting for the connector on the Tally PC
+// to be updated. A figure loaded this way is marked 'manual', so a later Tally
+// carry-over leaves it alone unless the admin asks for the overwrite.
+const balanceRowSchema = z.object({
+  code: z.string().max(64).optional(),
+  name: z.string().max(200).optional(),
+  opening_balance: z.coerce.number(),
+  as_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+}).refine((r) => !!(r.code || r.name), { message: 'give a code or a name' });
+
+export const uploadOpeningBalances = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  const rowsIn: unknown[] = Array.isArray((req.body as { rows?: unknown[] })?.rows) ? (req.body as { rows: unknown[] }).rows : [];
+  if (rowsIn.length === 0) return badRequest(res, 'Body must be { rows: [ … ] } with at least one row');
+  if (rowsIn.length > 10_000) return badRequest(res, 'Too many rows — upload at most 10,000 at a time');
+  if (isDemo(user)) return ok(res, { updated: 0, unmatched: [], ambiguous: [], errors: [], total: rowsIn.length });
+
+  const defaultAsOn = typeof (req.body as { as_on?: unknown })?.as_on === 'string'
+    && /^\d{4}-\d{2}-\d{2}$/.test((req.body as { as_on: string }).as_on)
+    ? (req.body as { as_on: string }).as_on : new Date().toISOString().slice(0, 10);
+
+  const errors: Array<{ row: number; reason: string }> = [];
+  const wanted: Array<{ row: number; code?: string; name?: string; amount: number; asOn: string }> = [];
+  rowsIn.forEach((raw, i) => {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r)) if (!EMPTY(v)) clean[k] = typeof v === 'string' ? v.trim() : v;
+    const parsed = balanceRowSchema.safeParse(clean);
+    if (!parsed.success) { errors.push({ row: i + 1, reason: parsed.error.errors.map(e => `${e.path.join('.') || 'row'}: ${e.message}`).join('; ') }); return; }
+    wanted.push({
+      row: i + 1, code: parsed.data.code, name: parsed.data.name,
+      amount: Math.round(parsed.data.opening_balance * 100) / 100,
+      asOn: parsed.data.as_on ?? defaultAsOn,
+    });
+  });
+  if (!wanted.length) return ok(res, { updated: 0, unmatched: [], ambiguous: [], errors, total: rowsIn.length });
+
+  // Index this org's dealers by code and by name. A name shared by two dealers is
+  // reported rather than guessed — picking one silently would put a balance on the
+  // wrong dealer's ledger.
+  const byCode = new Map<string, string>();
+  const byName = new Map<string, string | null>();          // null = the name is ambiguous
+  const PAGE = 1000;
+  for (let from = 0; from < 100_000; from += PAGE) {
+    const { data, error } = await supabaseAdmin.from('distributors')
+      .select('id, code, name').eq('org_id', user.org_id)
+      .order('id').range(from, from + PAGE - 1);
+    if (error) return badRequest(res, error.message);
+    const page = (data ?? []) as Array<{ id: string; code: string | null; name: string | null }>;
+    for (const d of page) {
+      if (d.code) byCode.set(d.code.trim().toLowerCase(), d.id);
+      const n = (d.name ?? '').trim().toLowerCase();
+      if (n) byName.set(n, byName.has(n) ? null : d.id);
+    }
+    if (page.length < PAGE) break;
+  }
+
+  const unmatched: Array<{ row: number; code?: string; name?: string }> = [];
+  const ambiguous: Array<{ row: number; name: string }> = [];
+  const targets: Array<{ id: string; amount: number; asOn: string }> = [];
+  for (const w of wanted) {
+    const id = (w.code && byCode.get(w.code.trim().toLowerCase()))
+      || (w.name ? byName.get(w.name.trim().toLowerCase()) : undefined);
+    if (id === null) { ambiguous.push({ row: w.row, name: w.name! }); continue; }
+    if (!id) { unmatched.push({ row: w.row, code: w.code, name: w.name }); continue; }
+    targets.push({ id, amount: w.amount, asOn: w.asOn });
+  }
+
+  const now = new Date().toISOString();
+  let updated = 0, failed = 0;
+  const CONCURRENCY = 25;
+  for (let i = 0; i < targets.length; i += CONCURRENCY) {
+    const results = await Promise.all(targets.slice(i, i + CONCURRENCY).map(async (t) => supabaseAdmin
+      .from('distributors')
+      .update({
+        opening_balance: t.amount, opening_balance_as_on: t.asOn,
+        opening_balance_source: 'manual', opening_balance_at: now, updated_at: now,
+      })
+      .eq('id', t.id).eq('org_id', user.org_id)));
+    for (const r of results) {
+      if (!r.error) { updated++; continue; }
+      // Without the migration every row fails the same way — say so once instead of 3,000 times.
+      if (/opening_balance/i.test(r.error.message)) {
+        return badRequest(res, 'Opening-balance columns are missing. Apply migrations/distributor_opening_balance.sql first.');
+      }
+      failed++;
+    }
+  }
+
+  await audit(req, 'distributor.opening_balances_upload', 'distributors', null, null,
+    { updated, failed, unmatched: unmatched.length, ambiguous: ambiguous.length, total: rowsIn.length, as_on: defaultAsOn });
+  ok(res, {
+    updated, failed, total: rowsIn.length, as_on: defaultAsOn,
+    unmatched: unmatched.slice(0, 200), unmatched_count: unmatched.length,
+    ambiguous: ambiguous.slice(0, 200), ambiguous_count: ambiguous.length,
+    errors: errors.slice(0, 200), error_count: errors.length,
+  }, `${updated} dealer balances updated`);
+});
+
 export const update = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, { id: req.params.id, ...req.body });
@@ -251,8 +369,14 @@ export const update = asyncHandler(async (req: AuthRequest, res: Response) => {
   const { data: before } = await supabaseAdmin.from('distributors').select('*')
     .eq('id', req.params.id).eq('org_id', user.org_id).maybeSingle();
   if (!before) return notFound(res, 'Distributor not found');
+  // A hand-typed balance is marked 'manual' so a later Tally carry-over leaves it alone.
+  const patch: Record<string, unknown> = { ...parsed.data, updated_at: new Date().toISOString() };
+  if (parsed.data.opening_balance !== undefined) {
+    patch.opening_balance_source = 'manual';
+    patch.opening_balance_at = new Date().toISOString();
+  }
   const { data, error } = await supabaseAdmin.from('distributors')
-    .update({ ...parsed.data, updated_at: new Date().toISOString() })
+    .update(patch)
     .eq('id', req.params.id).eq('org_id', user.org_id)
     .select().single();
   if (error) return badRequest(res, error.message);
@@ -289,6 +413,29 @@ export type DistBilling = {
   outstanding: number; ageing: Ageing; oldest_due_days: number;
 };
 
+/**
+ * What each dealer already owed before Kinematic, carried over from Tally (see
+ * migrations/distributor_opening_balance.sql). Without this every dealer reads as
+ * owing nothing on day one and collections figures are meaningless.
+ *
+ * A database that has not run the migration yields an empty map, so outstanding
+ * falls back to invoices-and-payments exactly as before.
+ */
+async function loadOpeningBalances(orgId: string, distributorId?: string): Promise<Map<string, { amount: number; as_on: string | null }>> {
+  const out = new Map<string, { amount: number; as_on: string | null }>();
+  let q = supabaseAdmin.from('distributors')
+    .select('id, opening_balance, opening_balance_as_on')
+    .eq('org_id', orgId).neq('opening_balance', 0).limit(50_000);
+  if (distributorId) q = q.eq('id', distributorId);
+  const { data, error } = await q;
+  if (error) return out;                       // column not there yet — behave as before
+  for (const d of (data as any[]) || []) {
+    const amount = Number(d.opening_balance) || 0;
+    if (amount !== 0) out.set(d.id, { amount, as_on: d.opening_balance_as_on ?? null });
+  }
+  return out;
+}
+
 async function computeBilling(orgId: string, distributorId?: string): Promise<Map<string, DistBilling>> {
   let invQ = supabaseAdmin.from('invoices')
     .select('distributor_id, issued_at, grand_total')
@@ -298,13 +445,30 @@ async function computeBilling(orgId: string, distributorId?: string): Promise<Ma
     .select('distributor_id, amount, status, bounced_at')
     .eq('org_id', orgId).not('distributor_id', 'is', null).limit(10000);
   if (distributorId) payQ = payQ.eq('distributor_id', distributorId);
-  const [{ data: invoices }, { data: payments }] = await Promise.all([invQ, payQ]);
+  // Bills raised in TALLY itself and pulled through (client feedback item 8). Most clients
+  // invoice from Tally, so without these a dealer's outstanding stops at the carry-forward.
+  // A tenant whose database has not run migrations/tally_invoice_pull.sql has no such table;
+  // the error yields no rows and billing is exactly what it was before.
+  let tallyQ = supabaseAdmin.from('tally_invoices')
+    .select('distributor_id, voucher_date, amount')
+    .eq('org_id', orgId).not('distributor_id', 'is', null).eq('is_cancelled', false).limit(10000);
+  if (distributorId) tallyQ = tallyQ.eq('distributor_id', distributorId);
+
+  const [{ data: invoices }, { data: payments }, { data: tallyInvoices }, opening] = await Promise.all([
+    invQ, payQ, tallyQ, loadOpeningBalances(orgId, distributorId),
+  ]);
 
   const invByDist = new Map<string, { issued_at: string; grand_total: number }[]>();
+  const addInvoice = (distId: string, issued_at: string, total: number) => {
+    const arr = invByDist.get(distId) || [];
+    arr.push({ issued_at, grand_total: total });
+    invByDist.set(distId, arr);
+  };
   for (const iv of (invoices as any[]) || []) {
-    const arr = invByDist.get(iv.distributor_id) || [];
-    arr.push({ issued_at: iv.issued_at, grand_total: Number(iv.grand_total) || 0 });
-    invByDist.set(iv.distributor_id, arr);
+    addInvoice(iv.distributor_id, iv.issued_at, Number(iv.grand_total) || 0);
+  }
+  for (const tv of (tallyInvoices as any[]) || []) {
+    addInvoice(tv.distributor_id, tv.voucher_date ?? '', Number(tv.amount) || 0);
   }
   const paidByDist = new Map<string, number>();
   for (const p of (payments as any[]) || []) {
@@ -314,11 +478,19 @@ async function computeBilling(orgId: string, distributorId?: string): Promise<Ma
 
   const now = Date.now();
   const out = new Map<string, DistBilling>();
-  const dists = new Set<string>([...invByDist.keys(), ...paidByDist.keys()]);
+  const dists = new Set<string>([...invByDist.keys(), ...paidByDist.keys(), ...opening.keys()]);
   for (const d of dists) {
     const invs = (invByDist.get(d) || []).sort((a, b) => (a.issued_at || '').localeCompare(b.issued_at || ''));
     let pool = paidByDist.get(d) || 0;
     const invoicedValue = invs.reduce((s, i) => s + i.grand_total, 0);
+    // The carried-forward balance is the dealer's OLDEST open item: it settles first
+    // out of what they have paid and ages from the date it was true as at. A credit
+    // balance (an advance they already hold) instead adds to the pool.
+    const ob = opening.get(d);
+    if (ob && ob.amount < 0) pool += -ob.amount;
+    if (ob && ob.amount > 0) {
+      invs.unshift({ issued_at: ob.as_on ?? (invs[0]?.issued_at || ''), grand_total: ob.amount });
+    }
     const ageing = emptyAgeing();
     let outstanding = 0, oldestDue = 0;
     for (const iv of invs) {
@@ -360,8 +532,13 @@ export const billingSummary = asyncHandler(async (req: AuthRequest, res: Respons
   }, {});
 
   const billing = (await computeBilling(user.org_id, distributorId)).get(distributorId);
-  const { data: distRow } = await supabaseAdmin.from('distributors')
-    .select('credit_limit').eq('id', distributorId).eq('org_id', user.org_id).maybeSingle();
+  let { data: distRow } = await supabaseAdmin.from('distributors')
+    .select('credit_limit, opening_balance, opening_balance_as_on, opening_balance_source')
+    .eq('id', distributorId).eq('org_id', user.org_id).maybeSingle();
+  if (!distRow) {                                   // database without the opening-balance migration
+    ({ data: distRow } = await supabaseAdmin.from('distributors')
+      .select('credit_limit').eq('id', distributorId).eq('org_id', user.org_id).maybeSingle());
+  }
   const creditLimit = Number((distRow as any)?.credit_limit) || 0;
   const outstanding = billing?.outstanding || 0;
 
@@ -377,17 +554,29 @@ export const billingSummary = asyncHandler(async (req: AuthRequest, res: Respons
     credit_utilization_pct: creditLimit > 0 ? Math.round((outstanding / creditLimit) * 1000) / 10 : null,
     oldest_due_days: billing?.oldest_due_days || 0,
     ageing: billing?.ageing || emptyAgeing(),
+    // What this dealer owed before Kinematic, so the dashboard can show how much of
+    // the outstanding is carried over from Tally rather than billed here.
+    opening_balance: Number((distRow as any)?.opening_balance) || 0,
+    opening_balance_as_on: (distRow as any)?.opening_balance_as_on ?? null,
+    opening_balance_source: (distRow as any)?.opening_balance_source ?? null,
   });
 });
 
 // ── GET /distribution/distributors/ageing — portfolio receivables ────────────
 export const ageingPortfolio = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
-  if (isDemo(user)) return ok(res, { rows: [], summary: { outstanding: 0, ageing: emptyAgeing(), over_limit: 0 } });
+  if (isDemo(user)) return ok(res, { rows: [], summary: { outstanding: 0, opening_balance: 0, ageing: emptyAgeing(), over_limit: 0 } });
 
   const billing = await computeBilling(user.org_id);
-  const { data: dists } = await supabaseAdmin.from('distributors')
-    .select('id, name, code, credit_limit, payment_terms_days, region').eq('org_id', user.org_id).limit(5000);
+  const distQ = await supabaseAdmin.from('distributors')
+    .select('id, name, code, credit_limit, payment_terms_days, region, opening_balance')
+    .eq('org_id', user.org_id).limit(5000);
+  let dists = distQ.data as any[] | null;
+  if (!dists) {                                   // database without the opening-balance migration
+    const legacy = await supabaseAdmin.from('distributors')
+      .select('id, name, code, credit_limit, payment_terms_days, region').eq('org_id', user.org_id).limit(5000);
+    dists = legacy.data as any[] | null;
+  }
 
   const rows = ((dists as any[]) || []).map((d) => {
     const b = billing.get(d.id);
@@ -397,6 +586,7 @@ export const ageingPortfolio = asyncHandler(async (req: AuthRequest, res: Respon
       distributor_id: d.id, distributor_name: d.name, code: d.code || null, region: d.region || null,
       credit_limit: creditLimit, payment_terms_days: d.payment_terms_days ?? null,
       invoiced_value: b?.invoiced_value || 0, paid_value: b?.paid_value || 0,
+      opening_balance: Number(d.opening_balance) || 0,
       outstanding, ageing: b?.ageing || emptyAgeing(), oldest_due_days: b?.oldest_due_days || 0,
       credit_utilization_pct: creditLimit > 0 ? Math.round((outstanding / creditLimit) * 1000) / 10 : null,
       over_limit: creditLimit > 0 && outstanding > creditLimit,
@@ -406,12 +596,86 @@ export const ageingPortfolio = asyncHandler(async (req: AuthRequest, res: Respon
 
   const summary = rows.reduce((acc, r) => {
     acc.outstanding += r.outstanding;
+    // How much of the book is pre-Kinematic, so the dashboard can say "of which carried over".
+    if (r.opening_balance > 0) acc.opening_balance += r.opening_balance;
     acc.ageing['0_30'] += r.ageing['0_30']; acc.ageing['31_60'] += r.ageing['31_60'];
     acc.ageing['61_90'] += r.ageing['61_90']; acc.ageing['90_plus'] += r.ageing['90_plus'];
     if (r.over_limit) acc.over_limit += 1;
     return acc;
-  }, { outstanding: 0, ageing: emptyAgeing(), over_limit: 0 });
+  }, { outstanding: 0, opening_balance: 0, ageing: emptyAgeing(), over_limit: 0 });
   summary.outstanding = Math.round(summary.outstanding * 100) / 100;
+  summary.opening_balance = Math.round(summary.opening_balance * 100) / 100;
 
   ok(res, { rows, summary });
 });
+
+// ── Account statement (item 7: "shareable in Excel / PDF format") ────────────
+// GET /api/v1/distribution/distributors/:id/statement?from=&to=&format=json|xlsx|pdf
+//
+// One builder, three representations — see services/distribution/statement.service.ts. The
+// dealer's own copy is the PDF; their accountant wants the Excel; the dashboard renders the
+// JSON on screen so a rep can read the balance without downloading anything.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export const statement = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  const format = String(req.query.format || 'json').toLowerCase();
+  if (!['json', 'xlsx', 'pdf'].includes(format)) return badRequest(res, 'format must be json, xlsx or pdf');
+  const from = req.query.from ? String(req.query.from) : null;
+  const to = req.query.to ? String(req.query.to) : null;
+  if (from && !DAY.test(from)) return badRequest(res, 'from must be YYYY-MM-DD');
+  if (to && !DAY.test(to)) return badRequest(res, 'to must be YYYY-MM-DD');
+  if (from && to && from > to) return badRequest(res, 'from must not be after to');
+
+  // The demo tenant renders the same way a real one does — otherwise "Download PDF" on the
+  // demo account hands back a JSON body with a .pdf name.
+  const st = isDemo(user)
+    ? demoStatement(req.params.id, from, to)
+    : await buildStatement(user.org_id, req.params.id, { from, to, clientId: user.client_id ?? null });
+  if (!st) return notFound(res, 'Dealer not found');
+
+  if (format === 'json') return ok(res, st);
+
+  const base = `statement-${safeFilePart(st.distributor.code || st.distributor.name)}-${st.period.to}`;
+  if (format === 'xlsx') {
+    const buf = await statementToXlsx(st);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${base}.xlsx"`);
+    return res.send(buf);
+  }
+  const buf = await statementToPdf(st);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${base}.pdf"`);
+  return res.send(buf);
+});
+
+/** The demo tenant has no dealers of its own, so the statement is built from fixed rows. */
+function demoStatement(id: string, from: string | null, to: string | null): Statement {
+  const end = to || new Date().toISOString().slice(0, 10);
+  const docs = docsFrom({
+    opening: { amount: 125_000, as_on: '2026-04-01' },
+    invoices: [
+      { invoice_no: 'INV-1041', issued_at: '2026-10-12', grand_total: 86_400, status: 'issued' },
+      { invoice_no: 'INV-1088', issued_at: '2026-11-05', grand_total: 142_300, status: 'issued' },
+    ],
+    payments: [
+      { payment_no: 'PAY-0231', received_at: '2026-10-28', amount: 125_000, mode: 'rtgs', reference: 'UTR9912', status: 'cleared' },
+      { payment_no: 'PAY-0266', received_at: '2026-11-20', amount: 60_000, mode: 'cheque', reference: '447812', status: 'pending' },
+    ],
+    returns: [{ return_no: 'RET-014', approved_at: '2026-11-08', total_value: 4_200, reason_code: 'damaged', status: 'credited' }],
+  });
+  const folded = foldStatement(docs, from, end);
+  const aged = ageStatement(docs, end);
+  return {
+    distributor: {
+      id, name: 'Demo Traders', code: 'DEMO-01', gstin: '29ABCDE1234F1Z5',
+      contact_name: 'Demo Dealer', contact_mobile: '9000000000', email: null,
+      region: 'South', credit_limit: 500_000, payment_terms_days: 30,
+    },
+    period: { from, to: end },
+    ...folded,
+    ageing: aged.ageing,
+    oldest_due_days: aged.oldest_due_days,
+    generated_at: new Date().toISOString(),
+  };
+}

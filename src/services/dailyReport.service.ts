@@ -24,6 +24,7 @@ import {
 } from './travel.service';
 import type { Halt } from './haltDetection';
 import type { TravelRemark } from './travelRemark.service';
+import type { OdometerDay } from './expenses/odometerTrip.service';
 import { toLatLng } from './formVisit.service';
 
 /** Most points `route.points` carries. */
@@ -93,6 +94,14 @@ export interface DailyReport {
   route: { points: RoutePoint[]; thinned: boolean };
   summary: { visits: number; visit_minutes: number; halts: number; halt_minutes: number; total_km: number };
   /**
+   * The day's odometer: opening and closing km, the photo of each reading and where it was taken.
+   *
+   * The GPS total above is measured from the trail; this is what the rep's own vehicle says, which is the
+   * figure a reimbursement is actually paid on. Attached by the controller after the pure build (like
+   * `remarks`), and null on a day with no reading — most days, for most clients.
+   */
+  odometer: OdometerDay | null;
+  /**
    * The rep's own written account of the day — their "daily travel remark" form
    * submissions, attached by the controller (see travelRemark.service). Always an
    * array: empty when the client has no remark form or the rep filed none, so the
@@ -115,6 +124,10 @@ export interface TeamReportRow {
   visit_minutes: number;
   halts: number;
   halt_minutes: number;
+  /** The day's odometer reading, when the rep recorded one (see DailyReport.odometer). */
+  opening_km: number | null;
+  closing_km: number | null;
+  odometer_km: number | null;
   /**
    * Where each punch happened, with the server-resolved name. The team row used to carry times,
    * hours and counts but no location at all, so the team table and its CSV could say someone
@@ -226,7 +239,8 @@ export function buildDailyReport(input: BuildDailyReportInput): DailyReport {
       halt_minutes: sum(travel.halts.map((h) => h.minutes)),
       total_km: travel.total_km,
     },
-    // Filled in by the controller after the pure build — this stays a DB-free function.
+    // Both filled in by the controller after the pure build — this stays a DB-free function.
+    odometer: null,
     remarks: [],
   };
 }
@@ -418,6 +432,10 @@ export async function getTeamReport(
       visit_minutes: sum(travel.stops.map((s) => s.minutes)),
       halts: travel.halts.length,
       halt_minutes: sum(travel.halts.map((h) => h.minutes)),
+      // Filled in by the controller, in one query for the whole team.
+      opening_km: null,
+      closing_km: null,
+      odometer_km: null,
     };
   });
 
@@ -455,6 +473,11 @@ export function emptyTeamReportRow(u: { id: string; name?: string | null; employ
     visit_minutes: 0,
     halts: 0,
     halt_minutes: 0,
+    // Filled in by the controller, in one query for the whole team: somebody who never punched in
+    // can still have logged a morning odometer reading, so these are not forced to zero here.
+    opening_km: null,
+    closing_km: null,
+    odometer_km: null,
   };
 }
 

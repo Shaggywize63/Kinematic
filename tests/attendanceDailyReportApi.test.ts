@@ -117,6 +117,9 @@ describe('GET /attendance/daily-report', () => {
       visits: [], halts: [],
       route: { points: [], thinned: false },
       summary: { visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0, total_km: 0 },
+      // The day's odometer: null on a day with no reading, which is every day for a client that does not
+      // use the daily-trip flow.
+      odometer: null,
       // A day with no shift can still carry the rep's travel remark (they can file it
       // without checking in), so the key is always present — empty when none was filed.
       remarks: [],
@@ -137,7 +140,8 @@ describe('GET /attendance/daily-report', () => {
     const res = await request(app).get(`/attendance/daily-report?date=${DATE}`);
     expect(res.status).toBe(200);
     const d = res.body.data;
-    expect(Object.keys(d)).toEqual(['date', 'user', 'shift', 'transport', 'travel', 'visits', 'halts', 'route', 'summary', 'remarks']);
+    expect(Object.keys(d)).toEqual(['date', 'user', 'shift', 'transport', 'travel', 'visits', 'halts', 'route', 'summary',
+      'odometer', 'remarks']);
     expect(d.date).toBe(DATE);
     expect(d.user).toEqual({ id: REP, name: 'Asha', employee_id: 'EF-001', role: 'field_executive' });
     expect(d.shift).toEqual({ attendance_id: 'att-1', checkin_at: ist('09:30'), checkout_at: ist('18:00'), total_hours: 8.5, in_progress: false, checkin_lat: 13, checkin_lng: 80.2, checkout_lat: 13, checkout_lng: 80.2 });
@@ -312,7 +316,8 @@ describe('GET /attendance/daily-report/team', () => {
     expect(rows.map((r: any) => r.name)).toEqual(['Asha', 'Bala', 'Chitra']);
     expect(Object.keys(rows[0])).toEqual(['user_id', 'name', 'employee_id', 'checkin_at', 'checkout_at',
       'checkin_lat', 'checkin_lng', 'checkout_lat', 'checkout_lng',
-      'total_hours', 'mode', 'label', 'total_km', 'visits', 'visit_minutes', 'halts', 'halt_minutes']);
+      'total_hours', 'mode', 'label', 'total_km', 'visits', 'visit_minutes', 'halts', 'halt_minutes',
+      'opening_km', 'closing_km', 'odometer_km']);
     expect(rows[0]).toMatchObject({
       user_id: REP, name: 'Asha', employee_id: 'EF-001', checkin_at: ist('09:30'), checkout_at: ist('18:00'), total_hours: 8.5,
       mode: null, label: null, visits: 1, visit_minutes: 20, halts: 1, halt_minutes: 30,
@@ -350,6 +355,7 @@ describe('GET /attendance/daily-report/team', () => {
         checkin_at: null, checkout_at: null, checkin_lat: null, checkin_lng: null,
         checkout_lat: null, checkout_lng: null, total_hours: null, mode: null, label: null,
         total_km: 0, visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0,
+        opening_km: null, closing_km: null, odometer_km: null,
       });
       // identical shape to a row that DID punch in, so the table has one contract
       expect(Object.keys(meera)).toEqual(Object.keys(rows.find((r: any) => r.name === 'Asha')));

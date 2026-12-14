@@ -13,6 +13,7 @@ import { supabaseAdmin } from '../../lib/supabase';
 import { AuthRequest } from '../../types';
 import { asyncHandler, ok, badRequest, notFound } from '../../utils';
 import { logger } from '../../lib/logger';
+import { audit } from '../../utils/audit';
 import { verifyAgentSecret } from './integrations.controller';
 import { scopeIntegrations } from '../../lib/companyVisibility';
 import { ensureCompanyPriceList, tallyPrice } from '../../services/distribution/companyPriceList';
@@ -21,9 +22,15 @@ import {
   PAIRING_TTL_MS, publicApiBase, generatePairingCode, hashPairingCode, normalisePairingCode,
   computeHealth, missingLedgers, buildCreateLedgersXml,
   sanitiseMaster, matchParty, matchStockItem, cleanGstin, partyCode, resolveCompanyName, LATEST_CONNECTOR_VERSION, connectorOlderThan,
+  tallyOpeningBalance,
   type TallyProfile, type MasterKind, type MatchCandidate,
 } from '../../services/distribution/integrations/tally.onboarding';
 import type { TallyIntegrationConfig } from '../../services/distribution/integrations/tally.mapper';
+import {
+  MAX_INVOICES_PER_POST, emptySummary, invoiceNotification, mergeSummary, normalizeVoucher,
+  upsertPulledInvoices, type PullSummary, type RawVoucher,
+} from '../../services/distribution/integrations/tally.invoicePull';
+import { notify } from '../../services/notify';
 
 /** GUIDs per existence lookup (each ~45 chars; keeps the PostgREST URL well under its limit). */
 const MASTER_LOOKUP_CHUNK = 40;
@@ -31,18 +38,23 @@ const MAX_MASTERS_PER_POST = 500;
 const isUuid = (s: unknown): s is string =>
   typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
-interface Command { id: string; type: 'pull_masters' | 'pull_vouchers' | 'tally_xml'; label?: string; xml?: string }
+interface Command {
+  id: string; type: 'pull_masters' | 'pull_vouchers' | 'pull_invoices' | 'tally_xml'; label?: string; xml?: string;
+  /** pull_invoices: the window (YYYY-MM-DD) and what counts as a sales voucher in this company. */
+  from?: string; to?: string; voucher_type_pattern?: string;
+}
 
 async function loadTallyIntegration(org_id: string, id: string, user?: { client_id?: string | null; company_client_ids?: string[] }) {
   if (!isUuid(id)) return null;
   const { data } = await scopeIntegrations(supabaseAdmin.from('distribution_integrations')
-    .select('id, org_id, provider, config, last_seen_at, agent_version, tally_profile, tally_profile_at, pending_commands, last_command_result, master_sync_requested_at, last_master_sync_at, agent_last_error, agent_last_error_at')
+    .select('id, org_id, provider, config, last_seen_at, agent_version, tally_profile, tally_profile_at, pending_commands, last_command_result, master_sync_requested_at, last_master_sync_at, agent_last_error, agent_last_error_at, last_invoice_pull')
     .eq('id', id).eq('org_id', org_id).eq('provider', 'tally'), user).maybeSingle();
   return data as null | {
     id: string; org_id: string; config: TallyIntegrationConfig; last_seen_at: string | null; agent_version: string | null;
     tally_profile: TallyProfile | null; tally_profile_at: string | null; pending_commands: Command[] | null;
     last_command_result: unknown; master_sync_requested_at: string | null; last_master_sync_at: string | null;
     agent_last_error: string | null; agent_last_error_at: string | null;
+    last_invoice_pull: (PullSummary & { from?: string | null; to?: string | null; company?: string | null; at?: string }) | null;
   };
 }
 
@@ -97,6 +109,10 @@ export const getHealth = asyncHandler<AuthRequest>(async (req, res) => {
     // the client's exact error is visible without touching their PC).
     agent_last_error: integ.agent_last_error,
     agent_last_error_at: integ.agent_last_error_at,
+    // What the last "pull the invoices raised in Tally" run brought back (item 8), so the
+    // admin can see the window, the counts and which parties matched no dealer.
+    last_invoice_pull: integ.last_invoice_pull ?? null,
+    invoice_pull_supported: !connectorOlderThan(integ.agent_version, '0.5.4'),
   });
 });
 
@@ -137,6 +153,71 @@ export const requestVoucherPull = asyncHandler<AuthRequest>(async (req, res) => 
   const cmd: Command = { id: crypto.randomUUID(), type: 'pull_vouchers' };
   await queueCommand(integ.id, integ.pending_commands, cmd);
   return ok(res, { queued: true });
+});
+
+/**
+ * Queue a "pull the sales invoices raised in Tally" command (client feedback item 8).
+ *
+ * The window and the voucher-type pattern are sent WITH the command rather than compiled
+ * into the connector, so widening either never needs the Tally PC to be updated again.
+ */
+const PULL_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_PULL_DAYS = 400;
+
+export const requestInvoicePull = asyncHandler<AuthRequest>(async (req, res) => {
+  const integ = await loadTallyIntegration(req.user!.org_id, req.params.id, req.user);
+  if (!integ) return notFound(res, 'Tally integration not found');
+  if (connectorOlderThan(integ.agent_version, '0.5.4')) {
+    return badRequest(res, `The connector on the Tally PC is version ${integ.agent_version ?? 'unknown'}; pulling invoices raised in Tally needs 0.5.4 or later. Click "Download connector" in Set up & sync, run it on that PC and enter the new pairing code.`);
+  }
+  const body = (req.body ?? {}) as { from?: unknown; to?: unknown; days?: unknown };
+  const to = typeof body.to === 'string' && body.to ? body.to : new Date().toISOString().slice(0, 10);
+  const days = Math.min(Math.max(Number(body.days) || 30, 1), MAX_PULL_DAYS);
+  const from = typeof body.from === 'string' && body.from
+    ? body.from
+    : new Date(Date.parse(`${to}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+  if (!PULL_DAY.test(from) || !PULL_DAY.test(to)) return badRequest(res, 'from and to must be YYYY-MM-DD');
+  if (from > to) return badRequest(res, 'from must not be after to');
+  const span = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
+  if (span > MAX_PULL_DAYS) {
+    return badRequest(res, `That window is ${Math.round(span)} days. Pull at most ${MAX_PULL_DAYS} days at a time — a wider export can take Tally minutes and time the connector out.`);
+  }
+
+  // Blank means "whatever looks like a sales bill" (the connector's default), so a company
+  // using "GST Sales" or "Tax Invoice" is covered by setting this once.
+  const pattern = typeof integ.config?.sales_voucher_type === 'string' && integ.config.sales_voucher_type.trim()
+    ? `^${integ.config.sales_voucher_type.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
+    : undefined;
+
+  const cmd: Command = {
+    id: crypto.randomUUID(), type: 'pull_invoices', label: `${from}..${to}`,
+    from, to, ...(pattern ? { voucher_type_pattern: pattern } : {}),
+  };
+  await queueCommand(integ.id, integ.pending_commands, cmd);
+  await audit(req, 'tally.invoice_pull', 'distribution_integrations', integ.id, null, { from, to });
+  return ok(res, { queued: true, from, to });
+});
+
+/**
+ * The bills the last pulls brought back, newest first.
+ *
+ * `?unmatched=1` narrows to the ones whose Tally party matched no dealer, which is the list
+ * an admin acts on: linking the party in Review & import makes the bill show on that dealer's
+ * statement and reach their rep on the next pull.
+ */
+export const listPulledInvoices = asyncHandler<AuthRequest>(async (req, res) => {
+  const integ = await loadTallyIntegration(req.user!.org_id, req.params.id, req.user);
+  if (!integ) return notFound(res, 'Tally integration not found');
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 50) || 50, 1), 200);
+  let q = supabaseAdmin.from('tally_invoices')
+    .select('id, distributor_id, salesman_id, voucher_no, voucher_type, party_name, voucher_date, amount, is_cancelled, reference, pulled_at')
+    .eq('integration_id', integ.id);
+  if (req.query.unmatched === '1' || req.query.unmatched === 'true') q = q.is('distributor_id', null);
+  const { data, error } = await q.order('voucher_date', { ascending: false, nullsFirst: false })
+    .order('pulled_at', { ascending: false }).limit(limit);
+  // A tenant that has not run the migration has no table; say so rather than 500ing.
+  if (error) return badRequest(res, error.message);
+  return ok(res, data ?? []);
 });
 
 export const listMasters = asyncHandler<AuthRequest>(async (req, res) => {
@@ -211,6 +292,10 @@ export const actOnMasters = asyncHandler<AuthRequest>(async (req, res) => {
     if (kind === 'party') {
       const gstin = cleanGstin(d.gstin);
       const days = Number(d.credit_period_days);
+      // What the dealer already owed in Tally, carried forward so Kinematic does
+      // not start them at zero. Null (an older connector that sends no balance)
+      // leaves the column at its 0 default.
+      const openingBalance = tallyOpeningBalance(d);
       const dealerRow = {
         org_id: user.org_id, client_id: companyId, created_by: user.id,
         name: it.name, code: partyCode(it.tally_guid as string), legal_name: it.name,
@@ -220,15 +305,24 @@ export const actOnMasters = asyncHandler<AuthRequest>(async (req, res) => {
         credit_limit: Number(d.credit_limit) > 0 ? Number(d.credit_limit) : 0,
         payment_terms_days: Number.isFinite(days) && days > 0 ? Math.floor(days) : 0,
         customer_class: 'distributor', is_active: true,
+        ...(openingBalance === null ? {} : {
+          opening_balance: openingBalance,
+          opening_balance_as_on: now.slice(0, 10),
+          opening_balance_source: 'tally',
+          opening_balance_at: now,
+        }),
         // This dealer came FROM Tally — mark it in-sync so the enqueue poller doesn't
         // immediately push it back up as an "edit" (two-way loop guard).
         tally_synced_at: now,
       };
-      // `tally_synced_at` comes with the two-way-sync migration; on a database without it, import without the loop guard.
+      // `tally_synced_at` comes with the two-way-sync migration and the opening-balance
+      // columns with distributor_opening_balance.sql; on a database without either, the
+      // dealer still imports — just without the loop guard / carried-forward balance.
       let ins = await supabaseAdmin.from('distributors').insert(dealerRow).select('id').single();
-      if (ins.error && /tally_synced_at/i.test(ins.error.message)) {
-        const { tally_synced_at: _omit, ...withoutGuard } = dealerRow;
-        ins = await supabaseAdmin.from('distributors').insert(withoutGuard).select('id').single();
+      if (ins.error && /tally_synced_at|opening_balance/i.test(ins.error.message)) {
+        const { tally_synced_at: _g, opening_balance: _b, opening_balance_as_on: _d,
+                opening_balance_source: _s, opening_balance_at: _t, ...core } = dealerRow as Record<string, unknown>;
+        ins = await supabaseAdmin.from('distributors').insert(core).select('id').single();
       }
       const row = ins.data; const e = ins.error;
       refId = row?.id ?? null; errMsg = e?.message ?? null;
@@ -265,6 +359,65 @@ export const actOnMasters = asyncHandler<AuthRequest>(async (req, res) => {
     if (errMsg) results.failed.push({ name: it.name as string, error: errMsg });
   }
   return ok(res, results);
+});
+
+/**
+ * POST /:id/apply-balances — carry Tally's ledger balances onto dealers that are
+ * ALREADY linked.
+ *
+ * The import path above sets the opening balance only for a dealer it creates. A
+ * tenant that linked its ledgers before this existed (Solar Seeds linked ~3,300)
+ * would otherwise have to re-import everything to get its balances, so this walks
+ * the linked party masters and writes the balance each one reports.
+ *
+ * Idempotent: re-running after a fresh pull refreshes the figures. A master whose
+ * ledger reports no balance is skipped rather than zeroed, so a dealer whose
+ * balance was typed in by hand is never wiped by an older connector.
+ */
+export const applyMasterBalances = asyncHandler<AuthRequest>(async (req, res) => {
+  const user = req.user!;
+  const integ = await loadTallyIntegration(user.org_id, req.params.id, user);
+  if (!integ) return notFound(res, 'Tally integration not found');
+  const asOn = typeof req.body?.as_on === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.as_on)
+    ? req.body.as_on : new Date().toISOString().slice(0, 10);
+  // Only overwrite a figure that came from Tally before, unless asked to.
+  const overwriteManual = req.body?.overwrite_manual === true;
+
+  const now = new Date().toISOString();
+  const PAGE = 1000;
+  let applied = 0, skipped = 0, failed = 0;
+  for (let from = 0; from < 50_000; from += PAGE) {
+    const { data: rows, error } = await supabaseAdmin.from('distribution_tally_masters')
+      .select('name, data, matched_ref_id')
+      .eq('integration_id', integ.id).eq('kind', 'party')
+      .in('status', ['matched', 'imported']).not('matched_ref_id', 'is', null)
+      .order('tally_guid').range(from, from + PAGE - 1);
+    if (error) return badRequest(res, error.message);
+    const page = rows ?? [];
+    for (const m of page) {
+      const balance = tallyOpeningBalance(m.data as Record<string, unknown> | null);
+      if (balance === null) { skipped++; continue; }
+      let q = supabaseAdmin.from('distributors')
+        .update({
+          opening_balance: balance, opening_balance_as_on: asOn,
+          opening_balance_source: 'tally', opening_balance_at: now, updated_at: now,
+        })
+        .eq('id', m.matched_ref_id as string).eq('org_id', user.org_id);
+      if (!overwriteManual) q = q.or('opening_balance_source.is.null,opening_balance_source.eq.tally');
+      const { error: upErr } = await q;
+      if (upErr) {
+        // A database without the migration fails every row the same way — stop rather than loop.
+        if (/opening_balance/i.test(upErr.message)) {
+          return badRequest(res, 'Opening-balance columns are missing. Apply migrations/distributor_opening_balance.sql first.');
+        }
+        failed++;
+      } else applied++;
+    }
+    if (page.length < PAGE) break;
+  }
+  await audit(req, 'tally.apply_balances', 'distribution_integrations', integ.id, null, { applied, skipped, failed, as_on: asOn });
+  ok(res, { applied, skipped_no_balance: skipped, failed, as_on: asOn },
+    applied > 0 ? `Carried ${applied} dealer balances over from Tally` : 'No dealer balances to carry over — pull masters with connector 0.5.3 or newer first');
 });
 
 // ── Agent (public, ?key=) ───────────────────────────────────────────────────
@@ -318,10 +471,10 @@ async function authAgent(req: Request, res: Response) {
   const id = req.params.id;
   if (!isUuid(id)) { res.status(404).json({ ok: false, error: 'unknown integration' }); return null; }
   const { data: integ } = await supabaseAdmin.from('distribution_integrations')
-    .select('id, org_id, provider, status, agent_secret, config, pending_commands').eq('id', id).maybeSingle();
+    .select('id, org_id, client_id, provider, status, agent_secret, config, pending_commands').eq('id', id).maybeSingle();
   if (!integ || integ.provider !== 'tally') { res.status(404).json({ ok: false, error: 'unknown integration' }); return null; }
   if (!verifyAgentSecret(req, integ.agent_secret as string | null)) { res.status(403).json({ ok: false, error: 'bad agent key' }); return null; }
-  return integ as { id: string; org_id: string; config: TallyIntegrationConfig; pending_commands: Command[] | null };
+  return integ as { id: string; org_id: string; client_id: string | null; config: TallyIntegrationConfig; pending_commands: Command[] | null };
 }
 
 export const agentProfile = asyncHandler<Request>(async (req, res) => {
@@ -532,6 +685,70 @@ export const agentVouchers = asyncHandler<Request>(async (req, res) => {
       .eq('id', ref_id).eq('org_id', integ.org_id);
   }
   res.status(200).json({ ok: true, received: rawItems.length, matched });
+});
+
+/**
+ * The connector's sales-voucher pull (client feedback item 8). Vouchers Kinematic pushed are
+ * already filtered out on the PC, so everything that arrives here was raised in Tally itself.
+ *
+ * Batched like /masters: `final: true` closes the pull and writes the summary onto the
+ * connection, which is what the dashboard shows. Each batch is additive, so a connector that
+ * dies halfway leaves the bills it did send rather than nothing.
+ */
+export const agentInvoices = asyncHandler<Request>(async (req, res) => {
+  const integ = await authAgent(req, res); if (!integ) return;
+  const b = (req.body ?? {}) as { items?: unknown; final?: unknown; from?: unknown; to?: unknown; company?: unknown };
+  const raw: unknown[] = Array.isArray(b.items) ? b.items.slice(0, MAX_INVOICES_PER_POST) : [];
+  const rows = raw.map((r) => normalizeVoucher((r ?? {}) as RawVoucher)).filter((r): r is NonNullable<typeof r> => !!r);
+
+  let summary: PullSummary;
+  let created: Awaited<ReturnType<typeof upsertPulledInvoices>>['created'] = [];
+  try {
+    const out = await upsertPulledInvoices(integ, rows);
+    summary = out.summary;
+    created = out.created;
+  } catch (e) {
+    const msg = (e as Error).message?.slice(0, 500) ?? 'could not store pulled invoices';
+    await supabaseAdmin.from('distribution_integrations')
+      .update({ last_error: msg, agent_last_error: msg, agent_last_error_at: new Date().toISOString() })
+      .eq('id', integ.id);
+    res.status(500).json({ ok: false, error: msg });
+    return;
+  }
+  // A voucher the connector sent but that carried no party or master id is counted, so a
+  // pull that silently drops rows is visible rather than looking like a clean run.
+  summary.received = raw.length;
+
+  // Tell each rep ONCE, when the bill first arrives — not again on every re-pull of the
+  // window, and never for a cancelled voucher. Best-effort: notify() never throws.
+  for (const inv of created) {
+    if (!inv.salesman_id) continue;
+    const { title, body } = invoiceNotification(inv);
+    await notify({
+      orgId: integ.org_id, userId: inv.salesman_id, title, body,
+      kind: 'tally_invoice',
+      data: { distributor_id: inv.distributor_id, voucher_no: inv.voucher_no, amount: inv.amount },
+    });
+  }
+
+  // Earlier batches of THIS pull are folded in; a previous pull's numbers are not, which is
+  // what `batch_token` separates (the window identifies the run).
+  const token = `${String(b.from ?? '')}..${String(b.to ?? '')}`;
+  const prev = ((await supabaseAdmin.from('distribution_integrations')
+    .select('last_invoice_pull').eq('id', integ.id).maybeSingle()).data?.last_invoice_pull ?? null) as
+    (PullSummary & { batch_token?: string }) | null;
+  const total = mergeSummary(prev && prev.batch_token === token ? prev : emptySummary(), summary);
+  await supabaseAdmin.from('distribution_integrations').update({
+    last_invoice_pull: {
+      ...total, batch_token: token,
+      from: typeof b.from === 'string' ? b.from.slice(0, 10) : null,
+      to: typeof b.to === 'string' ? b.to.slice(0, 10) : null,
+      company: typeof b.company === 'string' ? b.company.slice(0, 200) : null,
+      at: new Date().toISOString(),
+    },
+  }).eq('id', integ.id);
+  // The running total closes the pull; mid-pull the connector only needs this batch back.
+  res.status(200).json({ ok: true, ...(b.final === true ? total : summary) });
 });
 
 export const agentCommandResult = asyncHandler<Request>(async (req, res) => {
