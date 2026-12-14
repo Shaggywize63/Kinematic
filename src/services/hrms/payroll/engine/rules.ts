@@ -99,7 +99,14 @@ export const PT_RULES: PtRule[] = [
 /** States with no professional tax (or not modelled) pay zero; the UI lists them as "No PT". */
 export const PT_NONE_STATES = ['Delhi', 'Haryana', 'Uttar Pradesh', 'Rajasthan', 'Punjab', 'Uttarakhand', 'Himachal Pradesh', 'Goa'];
 
-export function professionalTax(state: string, monthlyGross: number, gender: Gender, month: Month): number {
+/**
+ * `gender` may be null for somebody brought across from a login whose record HR has not completed
+ * (see migrations/hrms_employee_identity_optional.sql). Unknown takes the STANDARD slabs: a few
+ * states publish a separate, more generous women's slab, and claiming it for somebody whose gender
+ * nobody has recorded would be guessing on a statutory deduction. Fill the field in and the next run
+ * picks the right slab up.
+ */
+export function professionalTax(state: string, monthlyGross: number, gender: Gender | null, month: Month): number {
   const rule = PT_RULES.find((r) => r.state === state);
   if (!rule) return 0;
   const slabs = gender === 'female' && rule.womenSlabs ? rule.womenSlabs : rule.slabs;
