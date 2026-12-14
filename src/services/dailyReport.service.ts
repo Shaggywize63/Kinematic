@@ -473,6 +473,11 @@ export function emptyTeamReportRow(u: { id: string; name?: string | null; employ
     visit_minutes: 0,
     halts: 0,
     halt_minutes: 0,
+    // Filled in by the controller, in one query for the whole team: somebody who never punched in
+    // can still have logged a morning odometer reading, so these are not forced to zero here.
+    opening_km: null,
+    closing_km: null,
+    odometer_km: null,
   };
 }
 

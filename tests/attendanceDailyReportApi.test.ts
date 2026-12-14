@@ -355,6 +355,7 @@ describe('GET /attendance/daily-report/team', () => {
         checkin_at: null, checkout_at: null, checkin_lat: null, checkin_lng: null,
         checkout_lat: null, checkout_lng: null, total_hours: null, mode: null, label: null,
         total_km: 0, visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0,
+        opening_km: null, closing_km: null, odometer_km: null,
       });
       // identical shape to a row that DID punch in, so the table has one contract
       expect(Object.keys(meera)).toEqual(Object.keys(rows.find((r: any) => r.name === 'Asha')));
