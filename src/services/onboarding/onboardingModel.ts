@@ -15,7 +15,7 @@
  */
 
 import {
-  HR_STEP_AREAS, HR_STEP_IDS, HR_STEP_LABEL, hrAreaOf,
+  HR_STEP_AREAS, HR_STEP_IDS, HR_STEP_LABEL, HR_STEPS_BUILT, hrAreaOf,
   type HrArea, type HrStepId,
 } from './onboardingHrms';
 
@@ -146,8 +146,10 @@ export function stepsFor(m: OnboardingModules): StepId[] {
     m.supply_chain ? 'supply' : false,
     m.expenses ? 'expenses' : false,
     // One step per group of HRMS areas, in the order somebody actually sets HR up: the structure
-    // first, because everything else hangs off it, then time, pay, and the rest.
-    ...HR_STEP_IDS.map((s): StepId | false => (m[s] ? s : false)),
+    // first, because everything else hangs off it, then time, pay, and the rest. Only the steps with a
+    // screen and an apply are offered — see HR_STEPS_BUILT for the four still to come and the routes
+    // each will write to. A step offered without its screen is a dead end mid-wizard.
+    ...HR_STEPS_BUILT.map((s): StepId | false => (m[s] ? s : false)),
     // Dashboard tiles are saved through /crm/dashboard-layouts. Lead-management tiles need `crm`; the
     // field-force ones can also be saved by a client who holds `analytics`. With neither there is
     // nothing this step could actually arrange.
