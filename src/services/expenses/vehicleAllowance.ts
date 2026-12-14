@@ -41,6 +41,16 @@ export const ODOMETER_KEYS = [
   'vehicle_type', 'odometer_start', 'odometer_end', 'odometer_start_photo_url', 'odometer_end_photo_url',
 ] as const;
 export const ODOMETER_PHOTO_KEYS = ['odometer_start_photo_url', 'odometer_end_photo_url'] as const;
+/**
+ * Where and when each odometer photo was taken (migrations/expense_odometer_gps.sql).
+ * Kept apart from ODOMETER_KEYS because they arrived in a LATER migration: a database
+ * that has run the first one but not this one must still take an odometer reading, so
+ * these are stripped rather than refused when the columns are not there.
+ */
+export const ODOMETER_GPS_KEYS = [
+  'odometer_start_lat', 'odometer_start_lng', 'odometer_start_at',
+  'odometer_end_lat', 'odometer_end_lng', 'odometer_end_at',
+] as const;
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const num = (v: unknown): number | null => {
@@ -237,6 +247,37 @@ export async function hasOdometerColumns(): Promise<boolean> {
   } catch { ok = false; }
   probe.set(key, { ok, at: Date.now() });
   return ok;
+}
+
+/**
+ * Has this database run migrations/expense_odometer_gps.sql? Cached per project, exactly
+ * like the probe above. Where it has not, the coordinates are dropped and the reading is
+ * still recorded — losing the location is far better than refusing the day's travel.
+ */
+export async function hasOdometerGpsColumns(): Promise<boolean> {
+  const key = `gps:${currentProjectKey()}`;
+  const hit = probe.get(key);
+  if (hit && Date.now() - hit.at < (hit.ok ? 5 * 60_000 : 30_000)) return hit.ok;
+  let ok = false;
+  try {
+    const { error } = await supabaseAdmin.from('expense_claim_items')
+      .select('odometer_start_lat, odometer_start_lng, odometer_start_at, odometer_end_lat, odometer_end_lng, odometer_end_at')
+      .limit(1);
+    ok = !error;
+  } catch { ok = false; }
+  probe.set(key, { ok, at: Date.now() });
+  return ok;
+}
+
+/** Drop the coordinates from lines this database cannot store them on yet. */
+export async function stripOdometerGps<T extends object>(items: T[]): Promise<T[]> {
+  if (!items.some((i) => ODOMETER_GPS_KEYS.some((k) => (i as Record<string, unknown>)[k] !== undefined))) return items;
+  if (await hasOdometerGpsColumns()) return items;
+  return items.map((i) => {
+    const out = { ...i } as Record<string, unknown>;
+    for (const k of ODOMETER_GPS_KEYS) delete out[k];
+    return out as T;
+  });
 }
 
 /** Test seam: forget the cached answer. */

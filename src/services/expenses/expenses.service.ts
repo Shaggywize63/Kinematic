@@ -39,8 +39,9 @@ import {
 import { assertReceiptsOwned, signReceipt } from './receipts.service';
 import { DbError, blamesOptional, carriesAny, dbFailure, isUndefinedColumn, missingColumn, withoutKeys } from './dbErrors';
 import {
-  ODOMETER_KEYS, ODOMETER_PHOTO_KEYS, assertOdometerOrder, assertOdometerStorable, hasOdometerData, hasOdometerInput,
-  isGpsDistanceLine, priceGpsLine, priceVehicleLine, vehicleFlowOn, withSoleVehicle,
+  ODOMETER_GPS_KEYS, ODOMETER_KEYS, ODOMETER_PHOTO_KEYS, assertOdometerOrder, assertOdometerStorable,
+  hasOdometerData, hasOdometerInput, isGpsDistanceLine, priceGpsLine, priceVehicleLine, stripOdometerGps,
+  vehicleFlowOn, withSoleVehicle,
 } from './vehicleAllowance';
 
 export type { Actor } from './access';
@@ -344,6 +345,14 @@ export interface ClaimItemInput {
   odometer_end?: number | null;
   odometer_start_photo_url?: string | null;
   odometer_end_photo_url?: string | null;
+  // Where and when each odometer photo was taken (migrations/expense_odometer_gps.sql). Stored when sent;
+  // dropped (never refused) on a database that has not run that migration yet.
+  odometer_start_lat?: number | null;
+  odometer_start_lng?: number | null;
+  odometer_start_at?: string | null;
+  odometer_end_lat?: number | null;
+  odometer_end_lng?: number | null;
+  odometer_end_at?: string | null;
 }
 
 const validItems = (items: ClaimItemInput[] | undefined) =>
@@ -542,6 +551,11 @@ const itemRow = (claim_id: string, org_id: string, i: ClaimItemInput) => {
     const v = (i as any)[k];
     if (v !== undefined) row[k] = v ?? null;
   }
+  // Same for the photo coordinates (migrations/expense_odometer_gps.sql).
+  for (const k of ODOMETER_GPS_KEYS) {
+    const v = (i as any)[k];
+    if (v !== undefined) row[k] = v ?? null;
+  }
   // Same for the GST columns (migrations/finance_expenses_gst.sql).
   for (const k of GST_KEYS) {
     const v = (i as any)[k];
@@ -704,10 +718,12 @@ export async function setClaimLinks(actor: Actor, id: string, body: ClaimBody) {
 /** Create a draft claim with its lines. Totals are computed from the lines. */
 export async function createClaim(actor: Actor, body: ClaimBody) {
   const policy = await resolvePolicyForUserId(actor.org_id, actor.client_id ?? null, actor.id);
-  const items = await applyGpsDistance(actor, policy.rules, priceItems(validItems(body.items), policy.rules));
-  assertReceiptsOwned(actor, items);
-  assertOdometerOrder(items);
-  await assertOdometerStorable(items);
+  const priced = await applyGpsDistance(actor, policy.rules, priceItems(validItems(body.items), policy.rules));
+  assertReceiptsOwned(actor, priced);
+  assertOdometerOrder(priced);
+  await assertOdometerStorable(priced);
+  // A database without the GPS migration still records the reading — minus the coordinates.
+  const items = await stripOdometerGps(priced);
   const total = round2(items.reduce((s, i) => s + Number(i.amount || 0), 0));
   const distance = round2(items.filter((i) => i.category === 'mileage').reduce((s, i) => s + Number(i.distance_km || 0), 0));
   const links = await resolveLinks(actor, body);
@@ -835,11 +851,13 @@ export async function updateClaim(actor: Actor, id: string, body: ClaimBody) {
     throw new AppError(400, 'This claim has already been approved and can no longer be edited', 'BAD_STATE');
   }
   const policy = c.policy_snapshot?.rules ? (c.policy_snapshot as ExpensePolicy) : await resolvePolicyForUserId(actor.org_id, actor.client_id ?? null, actor.id);
-  const items = await applyGpsDistance(actor, policy.rules, priceItems(validItems(body.items), policy.rules), { claimId: id });
-  if (!items.length) throw new AppError(400, 'Add at least one line', 'EMPTY');
-  assertReceiptsOwned(actor, items);
-  assertOdometerOrder(items);
-  await assertOdometerStorable(items);
+  const priced = await applyGpsDistance(actor, policy.rules, priceItems(validItems(body.items), policy.rules), { claimId: id });
+  if (!priced.length) throw new AppError(400, 'Add at least one line', 'EMPTY');
+  assertReceiptsOwned(actor, priced);
+  assertOdometerOrder(priced);
+  await assertOdometerStorable(priced);
+  // As on create: the coordinates are dropped, not refused, where the column is not there yet.
+  const items = await stripOdometerGps(priced);
 
   const existing = await loadItems(id);
   const byId = new Map(existing.map((i) => [i.id, i]));

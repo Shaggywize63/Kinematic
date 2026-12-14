@@ -81,6 +81,13 @@ export interface PolicyRules {
    * odometerTrip.service.ts).
    */
   odometer_daily_trip?: boolean;
+  /**
+   * true = with `odometer_daily_trip`, the device's own location must come with each odometer photo, so a
+   * day's travel can be verified rather than taken on trust (default false). Enforced server-side: start /
+   * end are refused without a usable fix (see odometerTrip.service.ts). The coordinates are STORED whenever
+   * the app sends them, flag or no flag — this switch only decides whether they are mandatory.
+   */
+  odometer_gps_required?: boolean;
 }
 
 /** The presentation-only rule keys (no server-side enforcement). */
@@ -89,7 +96,7 @@ export const UI_RULE_KEYS = ['category_labels', 'route_fields', 'single_line', '
  * The rule keys an editor that predates them must not silently reset: the presentation-only ones plus
  * `gps_distance` (which does have server-side effect, but is just as easy for an old editor to lose).
  */
-export const PRESERVED_RULE_KEYS = [...UI_RULE_KEYS, 'gps_distance', 'odometer_daily_trip'] as const;
+export const PRESERVED_RULE_KEYS = [...UI_RULE_KEYS, 'gps_distance', 'odometer_daily_trip', 'odometer_gps_required'] as const;
 export const CATEGORY_LABEL_MAX = 30;
 
 export interface AppliesTo {
@@ -214,6 +221,7 @@ export function normalizeRules(raw: any, legacy?: any): PolicyRules {
     odometer_camera_only: r.odometer_camera_only === true,
     gps_distance: r.gps_distance === true,
     odometer_daily_trip: r.odometer_daily_trip === true,
+    odometer_gps_required: r.odometer_gps_required === true,
   };
 }
 

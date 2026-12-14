@@ -170,6 +170,8 @@ const policySchema = z.object({
     gps_distance: z.boolean().optional(),
     // Two-step daily odometer trip (start in the morning, end in the evening) on the Expenses tab (needs vehicle_rates).
     odometer_daily_trip: z.boolean().optional(),
+    // Demand the device's location with each odometer photo (needs odometer_daily_trip).
+    odometer_gps_required: z.boolean().optional(),
   }).optional(),
 });
 const policyPatchSchema = policySchema.partial();
@@ -182,15 +184,23 @@ const odometerHistorySchema = z.object({
 });
 const scanSchema = z.object({ image: z.string().min(16), media_type: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional() });
 // Daily odometer trip (opt-in policy flag `odometer_daily_trip`): the morning start and the evening end.
+// The device's fix beside each photo is optional here and demanded by the policy flag `odometer_gps_required`,
+// so a rep whose phone has no fix is refused by the rule, not by a 400 on the shape.
+const lat = z.coerce.number().min(-90).max(90).optional().nullable();
+const lng = z.coerce.number().min(-180).max(180).optional().nullable();
 const tripStartSchema = z.object({
   odometer_start: num(100_000_000),
   vehicle_type: z.string().max(40).optional().nullable(),
   start_photo_url: photoRef.optional().nullable(),
+  start_lat: lat,
+  start_lng: lng,
   date: dateStr.optional(),
 });
 const tripEndSchema = z.object({
   odometer_end: num(100_000_000),
   end_photo_url: photoRef.optional().nullable(),
+  end_lat: lat,
+  end_lng: lng,
   date: dateStr.optional(),
 });
 const idParam = (req: Request) => {

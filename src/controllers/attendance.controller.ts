@@ -9,6 +9,7 @@ import { getPagination } from '../utils/pagination';
 import { shapeAttendanceHistory } from '../lib/attendanceHistory';
 import { logger } from '../lib/logger';
 import { getTravelRemarks } from '../services/travelRemark.service';
+import { odometerForReport, odometerForUsers } from '../services/expenses/odometerTrip.service';
 import { fieldForceScopeIds } from '../services/supervisor-scope.service';
 import { SUPERVISOR_OR_ABOVE_ROLES } from '../middleware/auth';
 import {
@@ -1201,6 +1202,15 @@ export const getDailyReport = asyncHandler<AuthRequest>(async (req, res) => {
   // GPS timeline. Never throws — a missing remark leaves the array empty.
   report.remarks = await getTravelRemarks(targetId, date, info?.client_id ?? user.client_id ?? null);
 
+  // What the vehicle itself says: opening / closing km, the photo of each reading and where it was taken.
+  // The GPS total is measured from the trail; this is the figure the travel claim is paid on, so a manager
+  // verifying a day wants both side by side. Best-effort — a day with no reading leaves it null.
+  try {
+    report.odometer = await odometerForReport(orgId, targetId, date);
+  } catch (e) {
+    logger.warn(`[daily-report] odometer skipped for user=${targetId}: ${(e as Error)?.message || e}`);
+  }
+
   ok(res, report);
 });
 
@@ -1267,6 +1277,21 @@ export const getDailyReportTeam = asyncHandler<AuthRequest>(async (req, res) => 
     if (names.size) stampTeamPlaceNames(rows, (lat, lng) => names.get(placeCell(lat, lng)) ?? null);
   } catch (e) {
     logger.warn(`[daily-report/team] place-name resolution skipped for ${date}: ${(e as Error)?.message || e}`);
+  }
+
+  // The day's odometer for everyone in the table, in ONE query, so a manager can see opening / closing km
+  // beside the GPS distance without opening each person's day. Best-effort, like the place names.
+  try {
+    const odo = await odometerForUsers(scopeOrg, rows.map((r) => r.user_id), date);
+    for (const r of rows) {
+      const d = odo.get(r.user_id);
+      if (!d) continue;
+      r.opening_km = d.opening_km;
+      r.closing_km = d.closing_km;
+      r.odometer_km = d.distance_km;
+    }
+  } catch (e) {
+    logger.warn(`[daily-report/team] odometer skipped for ${date}: ${(e as Error)?.message || e}`);
   }
 
   ok(res, { date, rows });

@@ -139,6 +139,8 @@ describe('an empty day', () => {
       halts: [],
       route: { points: [], thinned: false },
       summary: { visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0, total_km: 0 },
+      // The day's odometer reading is attached by the controller; the pure build always reports none.
+      odometer: null,
       // The pure builder never reads the database, so the rep's remarks start empty;
       // the controller attaches them (travelRemark.service) after this returns.
       remarks: [],
@@ -155,6 +157,8 @@ describe('an empty day', () => {
       travel: { total_km: 0, method: 'none', legs: [] },
       visits: [], halts: [], route: { points: [], thinned: false },
       summary: { visits: 0, visit_minutes: 0, halts: 0, halt_minutes: 0, total_km: 0 },
+      // The day's odometer reading is attached by the controller; the pure build always reports none.
+      odometer: null,
       remarks: [],
     });
   });
@@ -326,6 +330,8 @@ describe('getTeamReport', () => {
       total_km: single.travel.total_km, visits: 1, visit_minutes: 20, halts: 1, halt_minutes: 30,
       // Where the day started and ended, so the team table can say where, not only how far.
       checkin_lat: 13, checkin_lng: 80.2, checkout_lat: 13, checkout_lng: 80.2,
+      // The odometer reading is filled in by the controller, in one query for the whole team.
+      opening_km: null, closing_km: null, odometer_km: null,
     }]);
     expect(rows[0]).toMatchObject({ visits: single.summary.visits, visit_minutes: single.summary.visit_minutes, halts: single.summary.halts, halt_minutes: single.summary.halt_minutes });
   });
