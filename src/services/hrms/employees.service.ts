@@ -8,7 +8,7 @@ import {
   ApiEmployee, changeText, diffEmployee, historyRow, INSERT_DEFAULTS, interpretBank, interpretPan, PLAIN_COLUMNS, readBank, readPan, REF_FIELDS, Row, sameValue,
   sealBank, sealPan, toApiEmployee, wouldCreateCycle,
 } from './model';
-import { reserveCodes } from './settings.service';
+import { employeeDefaultsFrom, getHrDefaults, reserveCodes } from './settings.service';
 
 const EMP = 'hrms_employees';
 const DOCS = 'hrms_employee_documents';
@@ -140,6 +140,13 @@ async function undoCreate(s: HrmsScope, id: string): Promise<void> {
 
 export async function createEmployee(s: HrmsScope, input: Row): Promise<CreatedEmployee> {
   const id = (input.id as string | undefined) ?? crypto.randomUUID();
+
+  // The company's own policy fills in what this create did not state — PF / PT / LWF applicability, the
+  // tax regime, probation and notice (see `hrDefaultsBody` in schemas.ts). It is spread UNDER the input,
+  // so a value the caller gave always wins: correcting one person never fights the policy. A firm that
+  // said it is PF-covered during onboarding gets every joiner ticked without anybody remembering to.
+  const policy = employeeDefaultsFrom(await getHrDefaults(s));
+  input = { ...policy, ...input };
 
   if (input.id) {
     // Idempotent: the same client id answers with the row that already exists.

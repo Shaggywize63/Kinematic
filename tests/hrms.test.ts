@@ -969,7 +969,9 @@ describe('documents', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 describe('settings', () => {
   it('stores a valid prefix, defaults to EMP-, and refuses bad prefixes and unknown keys', async () => {
-    expect((await api().get('/hrms/bootstrap')).body.data.settings).toEqual({ employee_code_prefix: 'EMP-' });
+    // `hr_defaults` is seeded empty beside the prefix so every reader can treat the policy as an object
+    // rather than handling "absent" everywhere. An org that never answered the wizard has {}.
+    expect((await api().get('/hrms/bootstrap')).body.data.settings).toEqual({ employee_code_prefix: 'EMP-', hr_defaults: {} });
     for (const value of ['', 'A', 'TOOLONG123', 'EM P', 'EMP_', 'ÉMP-']) {
       expect((await api().put('/hrms/settings/employee_code_prefix').send({ value })).status).toBe(400);
     }
@@ -979,6 +981,45 @@ describe('settings', () => {
     expect((await api().put('/hrms/settings/employee_code_prefix').send({ value: 'MER-' })).body.data.employee_code_prefix).toBe('MER-');
     expect(fake.tables.hrms_settings).toHaveLength(1);
     expect((await api().get('/hrms/bootstrap')).body.data.settings.employee_code_prefix).toBe('MER-');
+  });
+
+  it('stores the company HR policy, and refuses one the product cannot honour', async () => {
+    const policy = {
+      payroll: { cycle: 'monthly', cutoff: 'last_day', pay_day: 7 },
+      statutory: { pf: true, esi: false, pt: true, lwf: false, tds: true, gratuity: true },
+      tax_regime: 'old',
+      employment: { probation_months: 6, notice_days: 60 },
+      checklists: { joining: ['PAN card'], exit: ['Assets returned'] },
+      week_off: { pattern: 'alt_sat', days: [0, 6], alternate: true },
+    };
+    expect((await api().put('/hrms/settings/hr_defaults').send({ value: policy })).status).toBe(200);
+    expect((await api().get('/hrms/bootstrap')).body.data.settings.hr_defaults).toEqual(policy);
+
+    // Refused: a pay day that is not a day of a month, and a cycle we do not run.
+    expect((await api().put('/hrms/settings/hr_defaults').send({ value: { payroll: { pay_day: 40 } } })).status).toBe(400);
+    expect((await api().put('/hrms/settings/hr_defaults').send({ value: { payroll: { cycle: 'daily' } } })).status).toBe(400);
+    // The stored policy is untouched by a refusal.
+    expect((await api().get('/hrms/bootstrap')).body.data.settings.hr_defaults).toEqual(policy);
+  });
+
+  it('gives a new employee the company policy, and lets the caller override it', async () => {
+    await api().put('/hrms/settings/hr_defaults').send({
+      value: { statutory: { pf: true, pt: true }, tax_regime: 'old', employment: { probation_months: 6, notice_days: 60 } },
+    });
+    const inherited = await create();
+    expect(inherited.pf_member).toBe(true);
+    expect(inherited.pt_applicable).toBe(true);
+    expect(inherited.tax_regime).toBe('old');
+    expect(inherited.probation_months).toBe(6);
+    expect(inherited.notice_days).toBe(60);
+
+    // Somebody exempt from PF on an otherwise PF-covered establishment: the caller wins.
+    const stated = await create({ pf_member: false, probation_months: 0 });
+    expect(stated.pf_member).toBe(false);
+    expect(stated.probation_months).toBe(0);
+    // ...while the parts they did not state still come from the policy.
+    expect(stated.tax_regime).toBe('old');
+    expect(stated.notice_days).toBe(60);
   });
 });
 
