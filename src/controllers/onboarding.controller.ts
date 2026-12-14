@@ -4,7 +4,8 @@
  * For the client's own admin:
  *   GET  /            where they are, and the steps they are asked (decided from their module grants)
  *   PUT  /answers     save progress; { step, answers: { <stepId>: {...} } }
- *   POST /draft       KINI drafts a lead form or the field forms from what they have told us so far
+ *   POST /draft       KINI drafts a lead form, the field forms, or the HR structure, from what they
+ *                     have told us so far
  *   POST /applied     record that one setup job ran (the ledger that makes a re-run safe)
  *   POST /complete    finish; also gives KINI the business profile as standing context
  *   POST /skip        not now
@@ -22,8 +23,9 @@ import {
   getState, saveAnswers, markApplied, completeOnboarding, skipOnboarding, listForOperator, startForClient,
   answersForOperator,
 } from '../services/onboarding/onboarding.service';
-import { draftLeadForm, draftForms } from '../services/onboarding/onboardingDraft';
+import { draftLeadForm, draftForms, draftHrSetup } from '../services/onboarding/onboardingDraft';
 import { ACTIVITY_IDS } from '../services/onboarding/onboardingModel';
+import { HR_STEPS_BUILT } from '../services/onboarding/onboardingHrms';
 
 const headerClient = (req: AuthRequest): string | null => (req.headers?.['x-client-id'] as string | undefined) || null;
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -74,6 +76,13 @@ export const draft = asyncHandler(async (req: AuthRequest, res: Response) => {
     const picked = obj(s.answers.activities).selected;
     const activities = (Array.isArray(picked) ? picked : []).map(String).filter((a) => ACTIVITY_IDS.includes(a)).slice(0, 8);
     ok(res, await draftForms(brief, activities));
+    return;
+  }
+  if (kind === 'hr_setup') {
+    // Any HR step being asked is enough: one draft covers the structure, the shifts and leave, and the
+    // salary components, and each of the three steps that shows them is gated on its own modules.
+    if (!HR_STEPS_BUILT.some((step) => s.steps.includes(step))) { badRequest(res, 'HR is not part of this account.'); return; }
+    ok(res, await draftHrSetup(brief, s.modules.hr_areas));
     return;
   }
   badRequest(res, 'Unknown draft kind.');
