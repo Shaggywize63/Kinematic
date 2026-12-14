@@ -299,12 +299,29 @@ export const getUsers = asyncHandler(async (req: AuthRequest, res: Response, nex
     query = query.in('city', user.assigned_cities);
   }
 
-  // Hierarchy-scoped visibility: a logged-in user should not see their own
-  // managers. Walks the org_roles tree from the user's org_role_id up via
-  // parent_id, collects every ancestor role id, then excludes users whose
-  // org_role_id sits in that set. Platform-tier users (super_admin / admin)
-  // bypass — they need to see everyone for support / oversight.
-  if (user.role !== 'super_admin' && user.role !== 'admin' && (user as any).org_role_id) {
+  // Hierarchy-scoped visibility, for the OWNER / ASSIGNEE PICKERS ONLY: a
+  // caller should not be offered their own managers to assign work to. Walks
+  // the org_roles tree from the user's org_role_id up via parent_id, collects
+  // every ancestor role id, then excludes users whose org_role_id sits in that
+  // set. Platform-tier users (super_admin / admin) bypass — they need to see
+  // everyone for support / oversight.
+  //
+  // It must NOT apply to the FULL-DIRECTORY callers — the Users directory, CRM
+  // Settings → Team Members, HR, and the CRM reports, which all omit ?scope=.
+  // Those are management screens behind their own module permission, and a
+  // directory that silently drops the people above you in the tree is a
+  // directory with holes in it: on KOF (every seat on the generic `sub_admin` /
+  // `client` preset, separated only by org-role data_scope) the Users page hid
+  // the Managing Director, the AGM - HRD & Marketing and the Deputy Manager -
+  // EDP from everyone below them — e.g. the Executive - EDP seat saw 18 of 21
+  // colleagues and had no way to tell that three were missing.
+  //
+  // The pickers keep it, and keep it on its own: ?scope=assignable from a
+  // non-directory role returns early above with its own minimal list, and both
+  // picker scopes additionally narrow to the caller's subtree (maybeSubtreeOwnerIds
+  // / fieldForceScopeIds) for tenants opted into hierarchy RBAC.
+  const isPickerCall = ['assignable', 'field_filter'].includes(String(req.query.scope));
+  if (isPickerCall && user.role !== 'super_admin' && user.role !== 'admin' && (user as any).org_role_id) {
     const myRoleId = (user as any).org_role_id as string;
     // One fetch of the org's roles; walk in memory. Depth is typically <10
     // so this is faster + simpler than chained DB lookups.
