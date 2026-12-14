@@ -709,10 +709,16 @@ export const createClient = asyncHandler(async (req: AuthRequest, res: Response)
     ? modules
     : await defaultClientModuleIds();
 
-  // Filter against real module ids to prevent FK violations from bad input.
+  // Filter against real module ids to prevent FK violations from bad input — and report what was
+  // dropped rather than swallowing it (see the same note in updateClient: a silent drop is how HRMS
+  // appeared grantable in Client Management for months while no grant was ever written).
   const { data: validModules } = await supabaseAdmin.from('modules').select('id');
   const validIds = new Set((validModules || []).map((m) => m.id));
   const grantedModules = requestedModules.filter((m) => validIds.has(m));
+  const unknownModuleIds = requestedModules.filter((m) => !validIds.has(m));
+  if (unknownModuleIds.length) {
+    logger.warn(`[Clients] new client ${client.id}: ignored ${unknownModuleIds.length} unknown module id(s): ${unknownModuleIds.join(', ')}`);
+  }
 
   if (grantedModules.length > 0) {
     const accessPayload = grantedModules.map((m) => ({
@@ -744,6 +750,9 @@ export const createClient = asyncHandler(async (req: AuthRequest, res: Response)
   if (kiniUser !== undefined || kiniOrg !== undefined) {
     try { await writeKiniLimits(client, { user: kiniUser, org: kiniOrg }); }
     catch (e: any) { logger.warn(`[Clients] KINI limit write failed for ${client.id}: ${e?.message || e}`); warnings.push('The client was created, but its KINI limits could not be saved. Open the client and set them again.'); }
+  }
+  if (unknownModuleIds.length) {
+    warnings.push(`These modules are not in the catalogue and were not granted: ${unknownModuleIds.join(', ')}. They need registering before they can be given to a client.`);
   }
 
   // A new client starts with the KINI-led setup waiting for their admin. Best-effort: a client that was
@@ -1041,12 +1050,22 @@ export const updateClient = asyncHandler(async (req: AuthRequest, res: Response)
   }
 
   // 3. Sync Module Access (Organization Level)
+  const unknownModuleIds: string[] = [];
   if (modules && Array.isArray(modules)) {
-    // Hardening: Filter modules against what actually exists in the 'modules' table 
+    // Hardening: Filter modules against what actually exists in the 'modules' table
     // to prevent foreign key violations from legacy or invalid IDs.
     const { data: validModules } = await supabaseAdmin.from('modules').select('id');
     const validIds = new Set((validModules || []).map(m => m.id));
     const filteredModules = modules.filter(m => validIds.has(m));
+    // ...but say so. This filter was SILENT, and that cost us HRMS: Client Management listed all 27
+    // `hrms_*` areas from the dashboard's own registry while the `modules` table held none of them
+    // (fixed by migrations/hrms_modules_registration.sql), so every HRMS tick an admin set was
+    // dropped here and the checkbox simply came back empty with no error. A tick that does nothing
+    // must not look like a tick that worked.
+    unknownModuleIds.push(...modules.filter(m => !validIds.has(m)));
+    if (unknownModuleIds.length) {
+      logger.warn(`[Clients] ${id}: ignored ${unknownModuleIds.length} unknown module id(s): ${unknownModuleIds.join(', ')}`);
+    }
 
     // Replace the whole client_modules set for this client.
     await supabaseAdmin.from('client_modules').delete().eq('client_id', id);
@@ -1175,7 +1194,21 @@ export const updateClient = asyncHandler(async (req: AuthRequest, res: Response)
     }
   }
 
-  ok(res, { ...client, modules: modules || [], max_active_users: capOut, app_ui: appUiOut, trial: trialOut, ...kiniOut });
+  // An ignored module id is reported, not swallowed — see the note at the filter above.
+  const moduleWarnings = unknownModuleIds.length
+    ? [`These modules are not in the catalogue and were not granted: ${unknownModuleIds.join(', ')}. They need registering before they can be given to a client.`]
+    : [];
+  const outWarnings = [...(Array.isArray(kiniOut.warnings) ? kiniOut.warnings : []), ...moduleWarnings];
+
+  ok(res, {
+    ...client,
+    modules: modules || [],
+    max_active_users: capOut,
+    app_ui: appUiOut,
+    trial: trialOut,
+    ...kiniOut,
+    ...(outWarnings.length ? { warnings: outWarnings } : {}),
+  });
 });
 
 /**
