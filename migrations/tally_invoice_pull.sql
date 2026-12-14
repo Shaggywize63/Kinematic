@@ -63,3 +63,25 @@ CREATE INDEX IF NOT EXISTS idx_tally_invoices_unmatched
 -- dealer), which is what Set up & sync shows. Shaped like `last_command_result`.
 ALTER TABLE public.distribution_integrations
   ADD COLUMN IF NOT EXISTS last_invoice_pull jsonb NULL;
+
+-- Every neighbouring table (distributors, invoices, distribution_integrations,
+-- distribution_tally_masters) has RLS on, and `kinematic_admin`'s default ACLs grant the
+-- table to `authenticated` as well as `service_role`. So a new table WITHOUT RLS would be
+-- readable over PostgREST by any signed-in GoTrue user — every tenant's bills at once.
+-- The API only ever reaches it with the service key, which bypasses RLS, so RLS on with no
+-- policy is exactly the posture the neighbours have.
+ALTER TABLE public.tally_invoices ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  -- Belt and braces: if this stack's service_role is NOT a BYPASSRLS role, RLS with no
+  -- policy would lock the API out of its own table, so give that role an explicit pass.
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role' AND rolbypassrls)
+     AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
+     AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public'
+                       AND tablename = 'tally_invoices' AND policyname = 'tally_invoices_service_role')
+  THEN
+    EXECUTE 'CREATE POLICY tally_invoices_service_role ON public.tally_invoices '
+         || 'FOR ALL TO service_role USING (true) WITH CHECK (true)';
+  END IF;
+END $$;

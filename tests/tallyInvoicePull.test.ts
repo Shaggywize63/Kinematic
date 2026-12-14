@@ -261,7 +261,7 @@ describe('the dealer statement counts a Tally bill', () => {
 
 // ── The two endpoints ───────────────────────────────────────────────────────
 
-import { agentInvoices, requestInvoicePull } from '../src/controllers/distribution/tally-onboarding.controller';
+import { agentInvoices, getHealth, listPulledInvoices, requestInvoicePull } from '../src/controllers/distribution/tally-onboarding.controller';
 import { notify } from '../src/services/notify';
 
 const notified = () => (notify as jest.Mock).mock.calls.map((c) => c[0]);
@@ -427,5 +427,61 @@ describe('POST /distribution/integrations/:id/pull-invoices', () => {
   it('404s an integration this org cannot see', async () => {
     supa().setDefault('distribution_integrations', { data: null, error: null });
     expect((await call(requestInvoicePull, { user, params: { id: INTEG_ID }, body: {}, headers: {} })).status).toBe(404);
+  });
+});
+
+describe('GET /distribution/integrations/:id/invoices', () => {
+  const user = { id: 'u1', org_id: ORG, role: 'admin', client_id: CLIENT };
+  const rows = [{ id: 'a', party_name: 'Sharma Traders', distributor_id: 'd1', voucher_no: 'S/1042', amount: 11800 }];
+  const get = (query: Record<string, string> = {}) => {
+    supa().setDefault('distribution_integrations', { data: { id: INTEG_ID, org_id: ORG, provider: 'tally', agent_version: '0.5.4', config: {} }, error: null });
+    return call(listPulledInvoices,
+      { user, params: { id: INTEG_ID }, query });
+  };
+
+  it('lists this connection\'s bills, newest first', async () => {
+    supa().setDefault('tally_invoices', { data: rows, error: null });
+    const r = await get();
+    expect(r.body.data).toEqual(rows);
+    const c = supa().chainsFor('tally_invoices')[0];
+    expect(c.eqs.integration_id).toBe(INTEG_ID);
+    expect(c.ops.filter((o: any) => o.method === 'order').map((o: any) => o.args[0])).toEqual(['voucher_date', 'pulled_at']);
+    expect(c.ops.some((o: any) => o.method === 'is')).toBe(false);
+  });
+
+  it('narrows to the parties that matched no dealer', async () => {
+    supa().setDefault('tally_invoices', { data: [], error: null });
+    await get({ unmatched: '1' });
+    expect(supa().chainsFor('tally_invoices')[0].ops.find((o: any) => o.method === 'is').args).toEqual(['distributor_id', null]);
+  });
+
+  it('says the table is missing rather than 500ing a tenant that has not migrated', async () => {
+    supa().setDefault('tally_invoices', { data: null, error: { message: 'relation "tally_invoices" does not exist' } });
+    const r = await get();
+    expect(r.status).toBe(400);
+    expect(r.body.error ?? r.body.message).toMatch(/does not exist/);
+  });
+});
+
+describe('the health check carries the last pull', () => {
+  it('reports the summary and whether this connector can pull invoices at all', async () => {
+    const s = supa();
+    const pull = { ...emptySummary(), received: 12, stored: 12, matched: 11, unmatched: 1, created: 11, unmatched_parties: ['Ghost Agencies'], from: '2026-11-01', to: '2026-11-30' };
+    s.setDefault('distribution_integrations', { data: { id: INTEG_ID, org_id: ORG, provider: 'tally', config: {}, agent_version: '0.5.4', tally_profile: null, pending_commands: [], last_invoice_pull: pull }, error: null });
+    s.setDefault('distribution_tally_masters', { data: [], error: null, count: 0 });
+    const r = await call(getHealth,
+      { user: { id: 'u1', org_id: ORG, role: 'admin' }, params: { id: INTEG_ID }, query: {} });
+    expect(r.body.data.last_invoice_pull).toEqual(pull);
+    expect(r.body.data.invoice_pull_supported).toBe(true);
+  });
+
+  it('says an older connector cannot, so the dashboard offers the update instead of the button', async () => {
+    const s = supa();
+    s.setDefault('distribution_integrations', { data: { id: INTEG_ID, org_id: ORG, provider: 'tally', config: {}, agent_version: '0.5.1', tally_profile: null, pending_commands: [], last_invoice_pull: null }, error: null });
+    s.setDefault('distribution_tally_masters', { data: [], error: null, count: 0 });
+    const r = await call(getHealth,
+      { user: { id: 'u1', org_id: ORG, role: 'admin' }, params: { id: INTEG_ID }, query: {} });
+    expect(r.body.data.invoice_pull_supported).toBe(false);
+    expect(r.body.data.last_invoice_pull).toBeNull();
   });
 });

@@ -18,7 +18,7 @@ import {
   syncLog,
 } from '../../controllers/distribution/integrations.controller';
 import {
-  createPairingCode, getHealth, createMissingLedgers, requestMasterPull, requestVoucherPull, requestInvoicePull, listMasters, actOnMasters,
+  createPairingCode, getHealth, createMissingLedgers, requestMasterPull, requestVoucherPull, requestInvoicePull, listPulledInvoices, listMasters, actOnMasters,
   applyMasterBalances,
 } from '../../controllers/distribution/tally-onboarding.controller';
 
@@ -43,6 +43,7 @@ router.post('/:id/pull-masters',      requestMasterPull);
 router.post('/:id/pull-vouchers',     requestVoucherPull);
 // Invoices raised in TALLY itself, pulled through to the dealer's rep (item 8).
 router.post('/:id/pull-invoices',     requestInvoicePull);
+router.get('/:id/invoices',            listPulledInvoices);
 router.get('/:id/masters',            listMasters);
 router.post('/:id/masters/act',       actOnMasters);
 // Carry Tally's ledger balances onto dealers that are already linked (opening balance).

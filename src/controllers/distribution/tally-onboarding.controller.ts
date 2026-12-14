@@ -47,13 +47,14 @@ interface Command {
 async function loadTallyIntegration(org_id: string, id: string, user?: { client_id?: string | null; company_client_ids?: string[] }) {
   if (!isUuid(id)) return null;
   const { data } = await scopeIntegrations(supabaseAdmin.from('distribution_integrations')
-    .select('id, org_id, provider, config, last_seen_at, agent_version, tally_profile, tally_profile_at, pending_commands, last_command_result, master_sync_requested_at, last_master_sync_at, agent_last_error, agent_last_error_at')
+    .select('id, org_id, provider, config, last_seen_at, agent_version, tally_profile, tally_profile_at, pending_commands, last_command_result, master_sync_requested_at, last_master_sync_at, agent_last_error, agent_last_error_at, last_invoice_pull')
     .eq('id', id).eq('org_id', org_id).eq('provider', 'tally'), user).maybeSingle();
   return data as null | {
     id: string; org_id: string; config: TallyIntegrationConfig; last_seen_at: string | null; agent_version: string | null;
     tally_profile: TallyProfile | null; tally_profile_at: string | null; pending_commands: Command[] | null;
     last_command_result: unknown; master_sync_requested_at: string | null; last_master_sync_at: string | null;
     agent_last_error: string | null; agent_last_error_at: string | null;
+    last_invoice_pull: (PullSummary & { from?: string | null; to?: string | null; company?: string | null; at?: string }) | null;
   };
 }
 
@@ -108,6 +109,10 @@ export const getHealth = asyncHandler<AuthRequest>(async (req, res) => {
     // the client's exact error is visible without touching their PC).
     agent_last_error: integ.agent_last_error,
     agent_last_error_at: integ.agent_last_error_at,
+    // What the last "pull the invoices raised in Tally" run brought back (item 8), so the
+    // admin can see the window, the counts and which parties matched no dealer.
+    last_invoice_pull: integ.last_invoice_pull ?? null,
+    invoice_pull_supported: !connectorOlderThan(integ.agent_version, '0.5.4'),
   });
 });
 
@@ -191,6 +196,28 @@ export const requestInvoicePull = asyncHandler<AuthRequest>(async (req, res) => 
   await queueCommand(integ.id, integ.pending_commands, cmd);
   await audit(req, 'tally.invoice_pull', 'distribution_integrations', integ.id, null, { from, to });
   return ok(res, { queued: true, from, to });
+});
+
+/**
+ * The bills the last pulls brought back, newest first.
+ *
+ * `?unmatched=1` narrows to the ones whose Tally party matched no dealer, which is the list
+ * an admin acts on: linking the party in Review & import makes the bill show on that dealer's
+ * statement and reach their rep on the next pull.
+ */
+export const listPulledInvoices = asyncHandler<AuthRequest>(async (req, res) => {
+  const integ = await loadTallyIntegration(req.user!.org_id, req.params.id, req.user);
+  if (!integ) return notFound(res, 'Tally integration not found');
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 50) || 50, 1), 200);
+  let q = supabaseAdmin.from('tally_invoices')
+    .select('id, distributor_id, salesman_id, voucher_no, voucher_type, party_name, voucher_date, amount, is_cancelled, reference, pulled_at')
+    .eq('integration_id', integ.id);
+  if (req.query.unmatched === '1' || req.query.unmatched === 'true') q = q.is('distributor_id', null);
+  const { data, error } = await q.order('voucher_date', { ascending: false, nullsFirst: false })
+    .order('pulled_at', { ascending: false }).limit(limit);
+  // A tenant that has not run the migration has no table; say so rather than 500ing.
+  if (error) return badRequest(res, error.message);
+  return ok(res, data ?? []);
 });
 
 export const listMasters = asyncHandler<AuthRequest>(async (req, res) => {
