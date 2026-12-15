@@ -183,11 +183,23 @@ export const createIntegration = asyncHandler<AuthRequest>(async (req, res) => {
   const sourceName = label?.trim()
     ? `${PROVIDER_LABEL[provider]} — ${label.trim()}`
     : PROVIDER_LABEL[provider];
-  const { data: source, error: srcErr } = await supabaseAdmin.from('crm_lead_sources')
+  const { data: inserted, error: insErr } = await supabaseAdmin.from('crm_lead_sources')
     .insert({ org_id, name: sourceName, created_by: user_id, client_id: integration_client_id })
     .select('id, name')
     .single();
-  if (srcErr) {
+  let source = inserted;
+  let srcErr = insErr;
+  // A source with this name already exists in the org (unique on org_id +
+  // name) — typically left behind when an integration with the same label
+  // was deleted. Reuse it instead of refusing to connect.
+  const reusedSource = insErr?.code === '23505';
+  if (reusedSource) {
+    const { data: existing, error: findErr } = await supabaseAdmin.from('crm_lead_sources')
+      .select('id, name').eq('org_id', org_id).eq('name', sourceName).maybeSingle();
+    source = existing;
+    srcErr = findErr ?? (existing ? null : insErr);
+  }
+  if (srcErr || !source) {
     logger.error({ org_id, provider, err: srcErr.message }, 'createIntegration: source insert failed');
     return badRequest(res, `Failed to create lead source: ${srcErr.message}`);
   }
@@ -257,8 +269,9 @@ export const createIntegration = asyncHandler<AuthRequest>(async (req, res) => {
     logger.warn({ org_id, attempt }, 'createIntegration: inbound_email_alias collision, regenerating and retrying');
   }
   if (intErr || !integration) {
-    // Roll back the source we just created so we don't leak orphans.
-    await supabaseAdmin.from('crm_lead_sources').delete().eq('id', source.id);
+    // Roll back the source we just created so we don't leak orphans
+    // (never a reused one — it may already carry leads).
+    if (!reusedSource) await supabaseAdmin.from('crm_lead_sources').delete().eq('id', source.id);
     if (wantsInboundAlias && intErr?.code === '23505') {
       logger.error({ org_id }, 'createIntegration: could not generate a unique inbound_email_alias after retries');
       return serverError(res, 'Could not generate a unique inbound email alias — please try again');
