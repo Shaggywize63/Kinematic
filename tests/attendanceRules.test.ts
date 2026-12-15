@@ -931,28 +931,38 @@ describe('validateRulesPatch (required_minutes / half_day_cutoff)', () => {
 describe('selfieRequiredForRole (compulsory-selfie gating)', () => {
   const rules = (over: Partial<AttendanceRules> = {}): AttendanceRules => ({ ...defaultAttendanceRules(), ...over });
 
-  it('defaults: required for executive, not for other roles', () => {
-    expect(selfieRequiredForRole('executive', rules())).toBe(true);
-    expect(selfieRequiredForRole('sub_admin', rules())).toBe(false);
-    expect(selfieRequiredForRole('admin', rules())).toBe(false);
-    expect(selfieRequiredForRole(null, rules())).toBe(false);
+  // Every seat punches with a photo. The old rule compared the role string to
+  // the literal 'executive', so the hierarchy-RBAC tenants — where field reps
+  // sit on sub_admin / client and are told apart by org_roles.data_scope — had
+  // nobody gated at all, and 'field_executive' was missed everywhere.
+  it('defaults: required for EVERY role, whatever the tier', () => {
+    for (const role of ['executive', 'field_executive', 'sub_admin', 'admin', 'super_admin', 'client',
+      'supervisor', 'hr', 'manager', 'ISR - Salesman', '', '  ', null, undefined]) {
+      expect(selfieRequiredForRole(role, rules())).toBe(true);
+    }
   });
 
-  it('selfie_required:false → never required, even for executives or all_roles', () => {
-    expect(selfieRequiredForRole('executive', rules({ selfie_required: false }))).toBe(false);
-    expect(selfieRequiredForRole('sub_admin', rules({ selfie_required: false, selfie_required_all_roles: true }))).toBe(false);
+  it('selfie_required:false → never required, for any role (the GPS-only client)', () => {
+    const r = rules({ selfie_required: false });
+    for (const role of ['executive', 'field_executive', 'sub_admin', 'admin', 'client', null, undefined]) {
+      expect(selfieRequiredForRole(role, r)).toBe(false);
+    }
   });
 
-  it('selfie_required_all_roles:true → required for EVERY role', () => {
-    const r = rules({ selfie_required_all_roles: true });
-    expect(selfieRequiredForRole('sub_admin', r)).toBe(true);
-    expect(selfieRequiredForRole('admin', r)).toBe(true);
-    expect(selfieRequiredForRole('executive', r)).toBe(true);
-    expect(selfieRequiredForRole('client', r)).toBe(true);
-    expect(selfieRequiredForRole(undefined, r)).toBe(true);
+  // The opt-in flag is historical: it is now implied, so it changes nothing
+  // either way. Stored configs that still carry it must keep working.
+  it('selfie_required_all_roles no longer changes the answer', () => {
+    expect(selfieRequiredForRole('sub_admin', rules({ selfie_required_all_roles: true }))).toBe(true);
+    expect(selfieRequiredForRole('sub_admin', rules({ selfie_required_all_roles: false }))).toBe(true);
+    // ...and it cannot override the GPS-only opt-out, in either direction.
+    expect(selfieRequiredForRole('executive', rules({ selfie_required: false, selfie_required_all_roles: true }))).toBe(false);
+    expect(selfieRequiredForRole('executive', rules({ selfie_required: false, selfie_required_all_roles: false }))).toBe(false);
   });
 
-  it('role match is case/space tolerant', () => {
-    expect(selfieRequiredForRole('  Executive ', rules())).toBe(true);
+  // Only an explicit `false` opts out: an unconfigured client, or a rules
+  // lookup that failed and fell back to the defaults, still demands the photo.
+  it('only an explicit false opts out', () => {
+    expect(selfieRequiredForRole('sub_admin', defaultAttendanceRules())).toBe(true);
+    expect(selfieRequiredForRole('sub_admin', rules({ selfie_required: undefined as unknown as boolean }))).toBe(true);
   });
 })

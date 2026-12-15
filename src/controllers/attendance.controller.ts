@@ -103,9 +103,11 @@ async function resolveCapture(
 
 /**
  * Is a selfie mandatory for this punch? Delegates to the pure
- * `selfieRequiredForRole` (which honours `selfie_required` and the opt-in
- * `selfie_required_all_roles`). Unconfigured clients, a missing client and any
- * lookup failure read as the defaults (selfie required for executives).
+ * `selfieRequiredForRole`, which requires one from EVERY role unless the client
+ * stored `selfie_required: false`. Unconfigured clients, a missing client and
+ * any lookup failure read as the defaults — i.e. a selfie IS required, which is
+ * the safe way round: a rules lookup that fails must not let a punch through
+ * without its photo.
  */
 async function selfieRequiredForPunch(role: string | null | undefined, clientId: string | null | undefined): Promise<boolean> {
   return selfieRequiredForRole(role, (await rulesForClient(clientId)).rules);
@@ -179,10 +181,9 @@ export const checkin = asyncHandler<AuthRequest>(async (req, res) => {
   // exactly as for a first check-in.
   const isReopen = !!existing;
 
-  // Enforce the selfie — for field executives always, and for every role when
-  // the client opts in with `selfie_required_all_roles`. Skipped only when the
-  // client set `selfie_required:false` (a GPS-only punch). The rule is looked up
-  // only when a selfie is actually missing.
+  // Enforce the selfie — for every role, whatever their tier. Skipped only when
+  // the client set `selfie_required:false` (a GPS-only punch). The rule is looked
+  // up only when a selfie is actually missing.
   if (!selfie_url && await selfieRequiredForPunch(user.role, user.client_id)) {
     badRequest(res, 'Selfie is mandatory for check-in', { code: 'SELFIE_REQUIRED' });
     return;
@@ -409,8 +410,7 @@ export const checkout = asyncHandler<AuthRequest>(async (req, res) => {
   // Fully closed for the day: the rollup says checked out AND no session is open.
   if (record.status === 'checked_out' && !openSession) { conflict(res, 'Already checked out for this shift'); return; }
 
-  // Enforce the selfie (executives always; every role when the client opts in
-  // with `selfie_required_all_roles`; skipped when `selfie_required:false`).
+  // Enforce the selfie (every role; skipped only when `selfie_required:false`).
   if (!selfie_url && await selfieRequiredForPunch(user.role, user.client_id)) {
     badRequest(res, 'Selfie is mandatory for check-out', { code: 'SELFIE_REQUIRED' });
     return;
