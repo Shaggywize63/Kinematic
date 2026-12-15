@@ -8,7 +8,7 @@
  * A client is `configured` iff it has an `attendance_rules` object at all — an
  * unconfigured client behaves exactly as before this feature existed (no `late`
  * key on records, legacy "before 10:00 IST" punctuality, server-time punches,
- * selfie required for executives, no form check-in/out).
+ * selfie required for everybody, no form check-in/out).
  *
  * `configured` alone does NOT switch on shift/late behaviour: that needs at
  * least one of shift_start / shift_end / grace_minutes / weekly_off to be
@@ -31,14 +31,19 @@ export interface AttendanceRules {
   grace_minutes: number;          // 0..120
   weekly_off: number[];           // subset of 0..6, sorted, unique
   allow_offline_checkin: boolean;
-  /** Executives must send a selfie on check-in / check-out. Default true (today's behaviour). */
+  /**
+   * A selfie is mandatory on check-in / check-out, for EVERY role. Default
+   * true; set it to false for a GPS-only client, which is the only way to punch
+   * without a photo. See selfieRequiredForRole().
+   */
   selfie_required: boolean;
   /**
-   * Require the selfie from EVERY role, not just field executives. Opt-in
-   * (default false / unset = legacy behaviour where only `executive` punches are
-   * forced). When true AND `selfie_required !== false`, a check-in / check-out
-   * with no selfie is refused for any role, so attendance can't be marked
-   * without a photo.
+   * HISTORICAL, and now implied: every role is required to send a selfie
+   * whenever `selfie_required !== false`, so this flag no longer changes the
+   * answer. Kept so stored configs still validate and round-trip (a client that
+   * opted in years ago is not rejected) and so the Settings UI can keep showing
+   * it. Do NOT read it to decide whether a photo is needed — call
+   * selfieRequiredForRole().
    */
   selfie_required_all_roles?: boolean;
   /** Every form submission records a check-in / check-out (time + GPS). Default false. */
@@ -112,18 +117,31 @@ export function defaultAttendanceRules(): AttendanceRules {
 /**
  * Whether a selfie is mandatory for THIS user's punch (check-in / check-out).
  *
- * - `selfie_required === false`  → never required (GPS-only client).
- * - `selfie_required_all_roles`  → required for EVERY role (opt-in).
- * - otherwise (legacy default)   → required only for field executives.
+ * EVERY role must send one. The only way out is the client explicitly storing
+ * `selfie_required: false` (a GPS-only punch) — which is also what the rule
+ * sheet in Settings shows, so an admin can see why photos are optional.
  *
- * Pure (no I/O) so both the check-in and check-out paths — and the app, which
- * mirrors this — stay in lock-step. Keep aligned with OfflinePunch.selfieRequiredFor
- * in Kinematic-App.
+ * It used to be narrower: required only where the role string was literally
+ * `executive`, unless the client opted in with `selfie_required_all_roles`.
+ * That left attendance with no photo for everybody else, and it broke worst on
+ * the tenants that need the photo most — the hierarchy-RBAC clients (KOF,
+ * ByteBack) put every seat, field reps included, on `sub_admin` / `client` and
+ * separate them only by `org_roles.data_scope`, so NO punch on those tenants
+ * was ever gated. `field_executive`, a real role everywhere else in the field
+ * tier, was missed as well. Rather than widen the role list again (the drift
+ * `lib/fieldForce.ts` exists to stop), the requirement now has no role in it.
+ *
+ * `role` is kept in the signature: the callers have it, and a future rule that
+ * exempts a tier would need it back. `selfie_required_all_roles` is still read
+ * by the settings validator / resolver so stored configs stay valid, but it no
+ * longer changes the answer — it is implied.
+ *
+ * Pure (no I/O) so both the check-in and check-out paths — and the apps, which
+ * mirror this — stay in lock-step. Keep aligned with OfflinePunch.selfieRequiredFor
+ * in Kinematic-App and AttendancePunch.selfieDemanded in Kinematic-iOS.
  */
-export function selfieRequiredForRole(role: string | null | undefined, rules: AttendanceRules): boolean {
-  if (rules.selfie_required === false) return false;
-  if (rules.selfie_required_all_roles === true) return true;
-  return String(role || '').trim().toLowerCase() === 'executive';
+export function selfieRequiredForRole(_role: string | null | undefined, rules: AttendanceRules): boolean {
+  return rules.selfie_required !== false;
 }
 
 // ── time-zone helpers (IST) ───────────────────────────────────────────────

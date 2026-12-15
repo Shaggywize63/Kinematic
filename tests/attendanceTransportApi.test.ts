@@ -46,7 +46,9 @@ const CC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';   // configured, but the tran
 const REP = '22222222-2222-4222-8222-222222222222';
 const REP2 = '33333333-3333-4333-8333-333333333333';
 const ADMIN = '11111111-1111-4111-8111-111111111111';
-const GEO = { latitude: 18.52, longitude: 73.85 };
+// A selfie is mandatory on every punch now (selfieRequiredForRole), so the
+// fixture sends one — these cases are about the transport mode, not the photo.
+const GEO = { latitude: 18.52, longitude: 73.85, selfie_url: 'https://cdn.example.test/selfie.jpg' };
 const TODAY = istDateOf(Date.now()) as string;
 
 const setUser = (u: Record<string, unknown>) => { (global as any).__testUser = u; };
