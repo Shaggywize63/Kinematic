@@ -1865,7 +1865,7 @@ leads.patch('/:id', wrap(async (req, res) => {
   // directly, and the B2B block below reuses it when resolving the contacts.
   const { _auto_log_site_visit: _drop, _site_visit_first: _drop2, _consent: _dropConsent, contacts: leadContacts,
           group: leadGroup, group_id: leadGroupId, location: leadLocation, location_id: leadLocationId,
-          location_city: leadLocationCity, location_state: leadLocationState, plant: leadPlant,
+          location_city: leadLocationCity, location_state: leadLocationState, plant: leadPlant, site_id: leadSiteId,
           product_lines: leadProductLines, lead_contacts: leadContactLinks, ...rest } = parsed;
   // Edit RBAC — across the whole hierarchy, only the rep who CREATED
   // the lead may edit it. owner_id / assigned_to grant view, but not
@@ -1936,7 +1936,13 @@ leads.patch('/:id', wrap(async (req, res) => {
         location_city: (leadLocationCity as string | undefined) ?? null,
         location_state: (leadLocationState as string | undefined) ?? null,
         plant: (leadPlant as string | undefined) ?? null,
-        site_id: (l?.site_id as string | undefined) ?? null,
+        // The id of the EDIT's own payload, never the lead's pre-existing site_id: a
+        // typed plant name is how this form picks or renames a site (see PlantPicker),
+        // and re-sending the lead's current site_id here would pin the lookup to that
+        // row by id (findOrCreateSite trusts an id over a differing name), silently
+        // ignoring a rep's actual rename/switch. No caller sends this id today, so it
+        // resolves by name — exactly like group_id/location_id above.
+        site_id: (leadSiteId as string | undefined) ?? null,
         department: (l?.department as string | undefined) ?? null,
         requirement: (l?.requirement as string | undefined) ?? null,
         contacts: editContacts,
