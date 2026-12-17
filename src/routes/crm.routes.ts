@@ -108,6 +108,7 @@ import * as smartFilterSvc from '../services/crm/ai/smartFilter.service';
 import * as convIntel from '../services/crm/ai/conversationIntel.service';
 import * as proposals from '../services/crm/proposals.service';
 import * as telephony from '../services/crm/telephony.service';
+import * as callLog from '../services/crm/callLog.service';
 import * as kiniTools from '../services/crm/ai/kiniTools.service';
 import * as webChatCtrl from '../controllers/crm/webChat.controller';
 import * as locationsSvc from '../services/crm/locations.service';
@@ -2183,6 +2184,25 @@ router.post('/telephony/click-to-call', wrap(async (req, res) => {
     org_id: orgId(req), user_id: userId(req)!,
     lead_id: String(b.lead_id ?? ''), to: b.to ?? null, from: b.from ?? null,
   }));
+}));
+
+// Call log + answer-time report for the IVR tenant (crm_telephony_calls). Gated on the `ivr_call` module; a client
+// is strictly scoped, and a data_scope 'own' user only sees calls they placed or took.
+const callFilters = (req: Request) => {
+  const u = ((req as AuthRequest).user ?? {}) as { id?: string; org_role_data_scope?: string | null };
+  const qs = req.query as Record<string, string | undefined>;
+  const own = u.org_role_data_scope === 'own';
+  return {
+    org_id: orgId(req), client_id: clientId(req), ownUserId: own ? (u.id ?? userId(req) ?? null) : null,
+    from: qs.from, to: qs.to, direction: qs.direction, status: qs.status, q: qs.q,
+    page: qs.page ? Number(qs.page) : undefined, limit: qs.limit ? Number(qs.limit) : undefined,
+  };
+};
+router.get('/telephony/calls', rbac.requireModuleAccess('ivr_call'), wrap(async (req, res) => {
+  res.json({ success: true, ...(await callLog.listCalls(callFilters(req))) });
+}));
+router.get('/telephony/calls/summary', rbac.requireModuleAccess('ivr_call'), wrap(async (req, res) => {
+  res.json({ success: true, data: await callLog.summarizeCalls(callFilters(req)) });
 }));
 
 const convRecordSchema = z.object({
