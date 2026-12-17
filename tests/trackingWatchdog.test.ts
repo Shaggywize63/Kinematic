@@ -12,6 +12,14 @@ jest.mock('../src/lib/supabase', () => {
   return { supabaseAdmin: m.client, supabase: m.client, getUserClient: () => m.client };
 });
 jest.mock('../src/lib/firebase', () => ({ messaging: { send: (...a: unknown[]) => send(...a) }, default: {} }));
+const sendApnsSilent = jest.fn();
+let apnsOn = false;
+jest.mock('../src/lib/apns', () => ({
+  // A getter, not a value: `apnsEnabled` is read on each access by the service, so a test can
+  // switch iOS push on and off the way the deployment's env does.
+  get apnsEnabled() { return apnsOn; },
+  sendApnsSilent: (...a: unknown[]) => sendApnsSilent(...a),
+}));
 
 import { runTrackingWatchdog, resetTrackingWatchdog, staleAfterMs, REWAKE_MS, WAKEUP_KIND } from '../src/services/trackingWatchdog.service';
 import { clearClientFlagCache } from '../src/lib/clientFlags';
@@ -23,6 +31,9 @@ const minsAgo = (m: number) => new Date(NOW - m * 60_000).toISOString();
 const rep = (id: string, o: Record<string, unknown> = {}) => ({
   id, org_id: 'org-1', client_id: 'client-rk', fcm_token: `token-${id}-xxxxxxxxxxxx`, last_location_updated_at: minsAgo(185), ...o,
 });
+/** An iPhone: its push token lives in apns_token and it has no FCM token at all. */
+const iosRep = (id: string, o: Record<string, unknown> = {}) =>
+  rep(id, { fcm_token: null, apns_token: `apns-${id}-xxxxxxxxxxxx`, ...o });
 function seed(reps: Array<Record<string, any>>, opts: { cadence?: number; clientSettings?: Record<string, unknown> } = {}) {
   supa().setDefault('attendance', { data: reps.map((r) => ({ user_id: r.id })) });
   supa().setDefault('users', { data: reps });
@@ -32,6 +43,8 @@ function seed(reps: Array<Record<string, any>>, opts: { cadence?: number; client
 
 beforeEach(() => {
   supa().reset(); send.mockReset(); send.mockResolvedValue('projects/p/messages/1');
+  apnsOn = false;
+  sendApnsSilent.mockReset(); sendApnsSilent.mockResolvedValue({ ok: true, unregistered: false, status: 200 });
   resetTrackingWatchdog(); clearClientFlagCache();
 });
 
@@ -165,5 +178,93 @@ describe('tracking watchdog', () => {
   it('re-wakes a phone that keeps dying every 10 min, not once every half hour', () => {
     // Five of six stale phones used to get nothing on a tick because they sat in the 30-min cooldown.
     expect(REWAKE_MS).toBe(10 * 60_000);
+  });
+});
+
+/**
+ * iOS reps were invisible to this service: the users query filtered on `fcm_token`, and an iPhone's token
+ * lives in `apns_token`. They were not woken, not counted, and nothing in the logs said so.
+ */
+describe('tracking watchdog — iPhones', () => {
+  it('wakes a stale iPhone over APNs (it used to skip every iOS rep in silence)', async () => {
+    apnsOn = true;
+    seed([iosRep('reddy')]);
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ checked: 1, stale: 1, sent: 1, sent_ios: 1, failed: 0, tokenless: 0 });
+    expect(sendApnsSilent).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('sends the same wake-up kind the app listens for, coalesced', async () => {
+    apnsOn = true;
+    seed([iosRep('reddy')]);
+    await runTrackingWatchdog({ now: NOW });
+    expect(sendApnsSilent).toHaveBeenCalledWith(
+      'apns-reddy-xxxxxxxxxxxx',
+      { kind: WAKEUP_KIND },
+      { collapseId: WAKEUP_KIND },
+    );
+  });
+
+  it('reports an iPhone as unreachable, rather than woken, when APNs is not configured', async () => {
+    apnsOn = false;
+    seed([iosRep('reddy')]);
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ checked: 0, sent: 0, tokenless: 1 });
+    expect(sendApnsSilent).not.toHaveBeenCalled();
+  });
+
+  it('prefers FCM for a rep holding both tokens: Android restarting the service is the stronger mechanism', async () => {
+    apnsOn = true;
+    seed([rep('both', { apns_token: 'apns-both-xxxxxxxxxxxx' })]);
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ sent: 1, sent_ios: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sendApnsSilent).not.toHaveBeenCalled();
+  });
+
+  it('retires an APNs token APNs says is gone — and only that column', async () => {
+    apnsOn = true;
+    seed([iosRep('gone')]);
+    sendApnsSilent.mockResolvedValue({ ok: false, unregistered: true, status: 410, reason: 'Unregistered' });
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ sent: 0, failed: 1 });
+    const updates = supa().chainsFor('users').flatMap((c: any) => c.ops.filter((o: any) => o.method === 'update'));
+    expect(updates).toHaveLength(1);
+    expect(updates[0].args[0]).toEqual({ apns_token: null });
+  });
+
+  it('keeps an APNs token through a transient failure, so an Apple outage does not unregister the fleet', async () => {
+    apnsOn = true;
+    seed([iosRep('a')]);
+    sendApnsSilent.mockResolvedValue({ ok: false, unregistered: false, status: 503, reason: 'ServiceUnavailable' });
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ sent: 0, failed: 1, credential_error: false });
+    const clears = supa().chainsFor('users').flatMap((c: any) => c.ops.filter((o: any) => o.method === 'update'));
+    expect(clears).toHaveLength(0);
+  });
+
+  it('an APNs failure never stops the run the way a rejected Google credential does', async () => {
+    apnsOn = true;
+    seed([iosRep('a'), iosRep('b')]);
+    sendApnsSilent.mockResolvedValue({ ok: false, unregistered: false, status: 503 });
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ failed: 2, credential_error: false });
+    expect(sendApnsSilent).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a rep with no token on either platform as unreachable without inflating `checked`', async () => {
+    apnsOn = true;
+    seed([rep('android'), iosRep('iphone'), rep('nobody', { fcm_token: null, apns_token: null })]);
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r).toMatchObject({ checked: 2, sent: 2, sent_ios: 1, tokenless: 1 });
+  });
+
+  it('still does nothing at all when neither transport is configured', async () => {
+    apnsOn = false;
+    seed([iosRep('a')]);
+    const r = await runTrackingWatchdog({ now: NOW });
+    expect(r.sent).toBe(0);
+    expect(sendApnsSilent).not.toHaveBeenCalled();
   });
 });

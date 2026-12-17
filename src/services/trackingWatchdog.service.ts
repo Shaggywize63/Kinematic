@@ -7,8 +7,16 @@
  * data-only `tracking_wakeup`. The app's FCM handler restarts LocationTrackingService (which sends an
  * immediate heartbeat); nothing is shown to the user and no notification row is written.
  *
+ * iOS gets the same wake-up over APNs as a background push (`content-available: 1`). That is a WEAKER promise
+ * than the Android one and should not be read as parity: iOS throttles background pushes as it sees fit and
+ * will not deliver one at all to an app the user force-quit, so an iPhone can still go quiet. It is sent
+ * because the alternative — what this service did until now — was to skip every iOS rep in silence. Until this
+ * change the query filtered on `fcm_token` alone, so an iOS rep (whose token lives in `apns_token`) was never
+ * even counted as checked, let alone woken, and nothing in the logs said so. `tokenless` in the result now
+ * reports the checked-in reps we cannot reach by push at all, for the same reason.
+ *
  * Deliberately conservative:
- *   - only checked-in, not checked-out reps (today, IST), active, with an Android push token;
+ *   - only checked-in, not checked-out reps (today, IST), active, reachable by push on either platform;
  *   - skips tenants that opted out of live tracking (Tata hardcoded, `disable_live_tracking` flag);
  *   - "stale" = no fix for one whole ping cadence plus [STALE_GRACE_MS], never less than [STALE_FLOOR_MS],
  *     so a healthy phone is not woken and a long configured cadence is still respected;
@@ -22,6 +30,7 @@ import { messaging } from '../lib/firebase';
 import { logger } from '../lib/logger';
 import { isLiveTrackingDisabled } from '../lib/liveTracking';
 import { classifyFcmError } from '../lib/fcmErrors';
+import { sendApnsSilent, apnsEnabled } from '../lib/apns';
 import { dbToday } from '../utils';
 
 export const WAKEUP_KIND = 'tracking_wakeup';
@@ -76,12 +85,22 @@ function cadenceFrom(raw: unknown): number {
   return DEFAULT_CADENCE_S;
 }
 
-export interface WatchdogResult { checked: number; stale: number; sent: number; failed: number; credential_error: boolean }
+export interface WatchdogResult {
+  checked: number;
+  stale: number;
+  sent: number;
+  /** Of `sent`, how many went to an iPhone over APNs rather than to Android over FCM. */
+  sent_ios: number;
+  failed: number;
+  /** Checked-in, active reps with no usable push token on either platform — we cannot wake these at all. */
+  tokenless: number;
+  credential_error: boolean;
+}
 
 export async function runTrackingWatchdog(opts: { now?: number } = {}): Promise<WatchdogResult> {
   const now = opts.now ?? Date.now();
-  const result: WatchdogResult = { checked: 0, stale: 0, sent: 0, failed: 0, credential_error: false };
-  if (!messaging) return result; // push is not configured: nothing to wake anyone with
+  const result: WatchdogResult = { checked: 0, stale: 0, sent: 0, sent_ios: 0, failed: 0, tokenless: 0, credential_error: false };
+  if (!messaging && !apnsEnabled) return result; // neither transport is configured: nothing to wake anyone with
 
   // Reps checked in today and not checked out.
   const { data: att, error: attErr } = await supabaseAdmin
@@ -97,15 +116,21 @@ export async function runTrackingWatchdog(opts: { now?: number } = {}): Promise<
 
   const { data: users, error: uErr } = await supabaseAdmin
     .from('users')
-    .select('id, org_id, client_id, fcm_token, last_location_updated_at')
+    .select('id, org_id, client_id, fcm_token, apns_token, last_location_updated_at')
     .in('id', userIds)
     .eq('is_active', true)
-    .is('deleted_at', null)
-    .not('fcm_token', 'is', null);
+    .is('deleted_at', null);
   if (uErr) { logger.warn(`[tracking-watchdog] users query failed: ${uErr.message}`); return result; }
-  const reps = (users ?? []) as Array<{ id: string; org_id: string | null; client_id: string | null; fcm_token: string | null; last_location_updated_at: string | null }>;
+  const checkedIn = (users ?? []) as Array<{ id: string; org_id: string | null; client_id: string | null; fcm_token: string | null; apns_token: string | null; last_location_updated_at: string | null }>;
+  // A rep is reachable only if we hold a token for a transport that is actually configured. Partitioning here
+  // (rather than filtering in the query) is what lets `tokenless` be reported instead of silently dropped.
+  const reps = checkedIn.filter((r) => (r.fcm_token && messaging) || (r.apns_token && apnsEnabled));
+  result.tokenless = checkedIn.length - reps.length;
   result.checked = reps.length;
-  if (reps.length === 0) return result;
+  if (reps.length === 0) {
+    if (result.tokenless > 0) logger.warn(`[tracking-watchdog] ${result.tokenless} checked-in rep(s) have no usable push token`);
+    return result;
+  }
 
   // Each org's configured ping cadence.
   const orgIds = Array.from(new Set(reps.map((r) => r.org_id).filter((x): x is string => !!x)));
@@ -118,7 +143,8 @@ export async function runTrackingWatchdog(opts: { now?: number } = {}): Promise<
   const disabledByClient = new Map<string, boolean>();
   for (const rep of reps) {
     if (result.sent >= MAX_PER_RUN) break;
-    if (!rep.fcm_token) continue;
+    const viaFcm = !!rep.fcm_token && !!messaging;
+    if (!viaFcm && !(rep.apns_token && apnsEnabled)) continue;
 
     if (rep.client_id) {
       if (!disabledByClient.has(rep.client_id)) disabledByClient.set(rep.client_id, await isLiveTrackingDisabled(rep.client_id));
@@ -135,14 +161,33 @@ export async function runTrackingWatchdog(opts: { now?: number } = {}): Promise<
     lastWoken.set(rep.id, now);
 
     try {
-      await messaging.send({
-        token: rep.fcm_token,
-        // DATA-ONLY + high priority: the only kind of push Android lets (re)start a foreground service from the
-        // background. A short TTL: a wake-up that arrives hours later is pointless.
-        data: { kind: WAKEUP_KIND },
-        android: { priority: 'high', ttl: 10 * 60_000, collapseKey: WAKEUP_KIND },
-      });
-      result.sent++;
+      if (viaFcm) {
+        await messaging!.send({
+          token: rep.fcm_token as string,
+          // DATA-ONLY + high priority: the only kind of push Android lets (re)start a foreground service from the
+          // background. A short TTL: a wake-up that arrives hours later is pointless.
+          data: { kind: WAKEUP_KIND },
+          android: { priority: 'high', ttl: 10 * 60_000, collapseKey: WAKEUP_KIND },
+        });
+        result.sent++;
+      } else {
+        // iOS: a silent background push. sendApnsSilent resolves rather than throwing, so its failures are
+        // handled here and never reach the catch below (which reads FCM error shapes).
+        const r = await sendApnsSilent(rep.apns_token as string, { kind: WAKEUP_KIND }, { collapseId: WAKEUP_KIND });
+        if (r.ok) {
+          result.sent++;
+          result.sent_ios++;
+        } else {
+          result.failed++;
+          if (r.unregistered) {
+            // The app is gone from this device; stop trying. Clears only apns_token, so an Android token the
+            // same person may pick up later is untouched.
+            await supabaseAdmin.from('users').update({ apns_token: null }).eq('id', rep.id);
+          } else {
+            logger.warn(`[tracking-watchdog] iOS wake-up to ${rep.id} failed: ${r.status} ${r.reason || ''}`.trim());
+          }
+        }
+      }
     } catch (err: any) {
       result.failed++;
       const msg = String(err?.errorInfo?.code || err?.message || err);
@@ -160,6 +205,13 @@ export async function runTrackingWatchdog(opts: { now?: number } = {}): Promise<
     }
   }
 
-  if (result.sent > 0) logger.info(`[tracking-watchdog] woke ${result.sent} stale phone(s) (checked ${result.checked}, stale ${result.stale})`);
+  if (result.sent > 0) {
+    logger.info(
+      `[tracking-watchdog] woke ${result.sent} stale phone(s) (checked ${result.checked}, stale ${result.stale}`
+      + `${result.sent_ios ? `, ios ${result.sent_ios}` : ''}${result.tokenless ? `, unreachable ${result.tokenless}` : ''})`
+    );
+  } else if (result.tokenless > 0 && result.stale > 0) {
+    logger.warn(`[tracking-watchdog] ${result.tokenless} stale-eligible rep(s) have no usable push token`);
+  }
   return result;
 }

@@ -14,6 +14,7 @@ export const createRemoteJWKSet = () => async () => {
 export class SignJWT {
   setProtectedHeader() { return this; }
   setIssuedAt() { return this; }
+  setIssuer() { return this; }
   setExpirationTime() { return this; }
   setSubject() { return this; }
   async sign() { return 'stub.jwt.token'; }
