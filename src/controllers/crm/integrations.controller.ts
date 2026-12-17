@@ -42,7 +42,8 @@ import { ivrMissedCallProvider } from '../../services/crm/integrations/providers
 import { indiamartProvider } from '../../services/crm/integrations/providers/indiamart';
 import type { ProviderId, IntegrationRow } from '../../services/crm/integrations/providers/types';
 import { ingestCallRecording } from '../../services/crm/ai/callRecordingIngest.service';
-import { deriveCallKey, claimForIngest, markIngested, markCallStatus } from '../../services/crm/ai/telephonyCallLog.service';
+import { deriveCallKey, claimForIngest, markIngested, markCallStatus, recordCallReport } from '../../services/crm/ai/telephonyCallLog.service';
+import { parseCallReport } from '../../services/crm/ai/callMetrics';
 import * as metaOAuth from '../../services/integrations/metaOAuth.service';
 import { logger } from '../../lib/logger';
 
@@ -482,6 +483,16 @@ export const inboundWebhook = asyncHandler<Request>(async (req, res) => {
     // it first. Keyed on campid (outgoing) / CallSid (incoming).
     const body = (req.body ?? {}) as Record<string, unknown>;
     const callKey = deriveCallKey({ campid: body.campid, call_sid: body.CallSid, uniqueid: body.Uniqueid });
+    // Track the call itself (incoming / outgoing / missed, answer delay) for every
+    // report, recorded or not — before the recording ingest below may skip it.
+    if (callKey) {
+      await recordCallReport(integration.org_id, 'callerdesk', callKey, parseCallReport(body), {
+        client_id: (integration as { client_id?: string | null }).client_id ?? null,
+        integration_id,
+        campid: body.campid != null ? String(body.campid) : callKey,
+        call_sid: body.CallSid != null ? String(body.CallSid) : null,
+      });
+    }
     if (callKey) {
       const won = await claimForIngest(integration.org_id, 'callerdesk', callKey, {
         client_id: (integration as { client_id?: string | null }).client_id ?? null,
