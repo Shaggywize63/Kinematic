@@ -361,6 +361,183 @@ export const uploadOpeningBalances = asyncHandler(async (req: AuthRequest, res: 
   }, `${updated} dealer balances updated`);
 });
 
+// ── Bulk rep assignment ─────────────────────────────────────────────────────
+// The sibling of the opening-balance upload, and for the same reason: the dealers
+// are already here (3,000+ came over from Tally), so the dealer import above skips
+// every row as "already exists" and cannot set an owner. A client's territory list
+// is a sheet of dealer + rep, and it changes every season, so this takes that sheet
+// and UPDATES `salesman_id` on the dealers that match.
+//
+// Matching is deliberate rather than clever. A dealer is found by code, then by name
+// (exact, then with punctuation and spacing ignored — Tally ledger names are typed by
+// hand and "BD - UP-Jaunpur" and "BD-UP-Jaunpur" are the same dealer). A name that two
+// dealers share is REPORTED, never guessed: putting a dealer under the wrong rep hides
+// it from the right one and sends them someone else's statements. The rep side resolves
+// by email, by name, or by an explicit id, with the same rule for a shared name.
+const repRowSchema = z.object({
+  code: z.string().max(64).optional(),
+  name: z.string().max(200).optional(),
+  salesman_id: z.string().uuid().optional(),
+  sales_rep_email: z.string().max(200).optional(),
+  rep_name: z.string().max(200).optional(),
+}).refine((r) => !!(r.code || r.name), { message: 'give a dealer code or name' })
+  .refine((r) => !!(r.salesman_id || r.sales_rep_email || r.rep_name),
+    { message: 'give salesman_id, sales_rep_email or rep_name' });
+
+/** Alphanumerics only, lowercased — so spacing and punctuation cannot miss a match. */
+const nameKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export const uploadRepAssignments = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  const rowsIn: unknown[] = Array.isArray((req.body as { rows?: unknown[] })?.rows) ? (req.body as { rows: unknown[] }).rows : [];
+  if (rowsIn.length === 0) return badRequest(res, 'Body must be { rows: [ … ] } with at least one row');
+  if (rowsIn.length > 10_000) return badRequest(res, 'Too many rows — upload at most 10,000 at a time');
+  if (isDemo(user)) return ok(res, { updated: 0, unchanged: 0, total: rowsIn.length, unmatched: [], ambiguous: [], unknown_reps: [], errors: [] });
+
+  const errors: Array<{ row: number; reason: string }> = [];
+  const wanted: Array<{ row: number; code?: string; name?: string; repId?: string; repEmail?: string; repName?: string }> = [];
+  rowsIn.forEach((raw, i) => {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r)) if (!EMPTY(v)) clean[k] = typeof v === 'string' ? v.trim() : v;
+    const parsed = repRowSchema.safeParse(clean);
+    if (!parsed.success) { errors.push({ row: i + 1, reason: parsed.error.errors.map(e => `${e.path.join('.') || 'row'}: ${e.message}`).join('; ') }); return; }
+    wanted.push({
+      row: i + 1, code: parsed.data.code, name: parsed.data.name,
+      repId: parsed.data.salesman_id,
+      repEmail: parsed.data.sales_rep_email?.toLowerCase(),
+      repName: parsed.data.rep_name,
+    });
+  });
+  if (!wanted.length) return ok(res, { updated: 0, unchanged: 0, total: rowsIn.length, unmatched: [], ambiguous: [], unknown_reps: [], errors });
+
+  // ── resolve the reps ──────────────────────────────────────────────────────
+  // Every user in the org, indexed by email and by name. A name two users share is
+  // null here and reported, so "RAVI" is never silently assigned to one of two Ravis.
+  const repByEmail = new Map<string, string>();
+  const repByName = new Map<string, string | null>();
+  const repLabel = new Map<string, string>();
+  {
+    const PAGE = 1000;
+    for (let from = 0; from < 100_000; from += PAGE) {
+      const { data, error } = await supabaseAdmin.from('users')
+        .select('id, name, email').eq('org_id', user.org_id)
+        .order('id').range(from, from + PAGE - 1);
+      if (error) return badRequest(res, error.message);
+      const page = (data ?? []) as Array<{ id: string; name: string | null; email: string | null }>;
+      for (const u of page) {
+        if (u.email) repByEmail.set(u.email.trim().toLowerCase(), u.id);
+        const k = nameKey(u.name ?? '');
+        if (k) repByName.set(k, repByName.has(k) ? null : u.id);
+        repLabel.set(u.id, u.name || u.email || u.id);
+      }
+      if (page.length < PAGE) break;
+    }
+  }
+
+  // ── index this client's dealers ───────────────────────────────────────────
+  const byCode = new Map<string, string>();
+  const byName = new Map<string, string | null>();          // null = shared by >1 dealer
+  const byKey = new Map<string, string | null>();           // punctuation-insensitive
+  const repOf = new Map<string, string | null>();           // dealer id → current salesman_id
+  {
+    const PAGE = 1000;
+    for (let from = 0; from < 100_000; from += PAGE) {
+      let q = supabaseAdmin.from('distributors')
+        .select('id, code, name, salesman_id').eq('org_id', user.org_id);
+      // A client admin may only retag their own dealers; an org-level admin (no client)
+      // sees the whole book, the same rule the rep-facing dealer list uses.
+      if (user.client_id) q = q.eq('client_id', user.client_id);
+      const { data, error } = await q.order('id').range(from, from + PAGE - 1);
+      if (error) return badRequest(res, error.message);
+      const page = (data ?? []) as Array<{ id: string; code: string | null; name: string | null; salesman_id: string | null }>;
+      for (const d of page) {
+        if (d.code) byCode.set(d.code.trim().toLowerCase(), d.id);
+        const n = (d.name ?? '').trim().toLowerCase();
+        if (n) byName.set(n, byName.has(n) ? null : d.id);
+        const k = nameKey(d.name ?? '');
+        if (k) byKey.set(k, byKey.has(k) ? null : d.id);
+        repOf.set(d.id, d.salesman_id);
+      }
+      if (page.length < PAGE) break;
+    }
+  }
+
+  const unmatched: Array<{ row: number; code?: string; name?: string }> = [];
+  const ambiguous: Array<{ row: number; name: string }> = [];
+  const unknownReps: Array<{ row: number; rep: string; reason: string }> = [];
+  const targets = new Map<string, { row: number; repId: string }>();   // dealer id → winning row
+  const conflicts: Array<{ row: number; name?: string; code?: string }> = [];
+
+  for (const w of wanted) {
+    // rep first: an unresolvable rep must not look like an unmatched dealer
+    let repId: string | undefined;
+    if (w.repId) {
+      if (!repLabel.has(w.repId)) { unknownReps.push({ row: w.row, rep: w.repId, reason: 'no user with that id in this organisation' }); continue; }
+      repId = w.repId;
+    } else if (w.repEmail) {
+      repId = repByEmail.get(w.repEmail);
+      if (!repId) { unknownReps.push({ row: w.row, rep: w.repEmail, reason: 'no user with that email' }); continue; }
+    } else if (w.repName) {
+      const hit = repByName.get(nameKey(w.repName));
+      if (hit === null) { unknownReps.push({ row: w.row, rep: w.repName, reason: 'more than one user has that name — give sales_rep_email instead' }); continue; }
+      if (!hit) { unknownReps.push({ row: w.row, rep: w.repName, reason: 'no user with that name' }); continue; }
+      repId = hit;
+    }
+    if (!repId) { unknownReps.push({ row: w.row, rep: '—', reason: 'no rep given' }); continue; }
+
+    const code = w.code?.trim().toLowerCase();
+    const exact = w.name ? byName.get(w.name.trim().toLowerCase()) : undefined;
+    const loose = w.name !== undefined && exact === undefined ? byKey.get(nameKey(w.name)) : undefined;
+    const hit = (code && byCode.get(code)) ?? (exact !== undefined ? exact : loose);
+    if (hit === null) { ambiguous.push({ row: w.row, name: w.name! }); continue; }
+    if (!hit) { unmatched.push({ row: w.row, code: w.code, name: w.name }); continue; }
+
+    // Two rows naming the same dealer under different reps: keep the first and say so,
+    // rather than letting row order decide silently.
+    const prior = targets.get(hit);
+    if (prior && prior.repId !== repId) { conflicts.push({ row: w.row, code: w.code, name: w.name }); continue; }
+    targets.set(hit, { row: w.row, repId });
+  }
+
+  // Rows that already name the right rep are counted, not written — re-uploading the
+  // same sheet is then free and leaves updated_at alone.
+  const writes: Array<{ id: string; repId: string }> = [];
+  let unchanged = 0;
+  for (const [id, t] of targets) {
+    if (repOf.get(id) === t.repId) { unchanged++; continue; }
+    writes.push({ id, repId: t.repId });
+  }
+
+  const now = new Date().toISOString();
+  let updated = 0, failed = 0;
+  const CONCURRENCY = 25;
+  for (let i = 0; i < writes.length; i += CONCURRENCY) {
+    const results = await Promise.all(writes.slice(i, i + CONCURRENCY).map(async (w) => supabaseAdmin
+      .from('distributors')
+      .update({ salesman_id: w.repId, updated_at: now })
+      .eq('id', w.id).eq('org_id', user.org_id)));
+    for (const r of results) { if (r.error) failed++; else updated++; }
+  }
+
+  // Per-rep tally, so the admin can check the sheet landed the way they read it.
+  const perRep: Record<string, number> = {};
+  for (const [, t] of targets) perRep[repLabel.get(t.repId) ?? t.repId] = (perRep[repLabel.get(t.repId) ?? t.repId] ?? 0) + 1;
+
+  await audit(req, 'distributor.rep_assignments_upload', 'distributors', null, null,
+    { updated, unchanged, failed, unmatched: unmatched.length, ambiguous: ambiguous.length,
+      unknown_reps: unknownReps.length, conflicts: conflicts.length, total: rowsIn.length });
+  ok(res, {
+    updated, unchanged, failed, total: rowsIn.length,
+    per_rep: perRep,
+    unmatched: unmatched.slice(0, 200), unmatched_count: unmatched.length,
+    ambiguous: ambiguous.slice(0, 200), ambiguous_count: ambiguous.length,
+    unknown_reps: unknownReps.slice(0, 200), unknown_rep_count: unknownReps.length,
+    conflicts: conflicts.slice(0, 200), conflict_count: conflicts.length,
+    errors: errors.slice(0, 200), error_count: errors.length,
+  }, `${updated} dealer${updated === 1 ? '' : 's'} assigned`);
+});
+
 export const update = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, { id: req.params.id, ...req.body });

@@ -13,6 +13,8 @@ router.get('/:id/statement', ctrl.statement);
 router.post('/import', requireAdminOrAbove, idempotency, ctrl.bulkImport);
 // Carry-forward balances for dealers that already exist (the dealer import skips those).
 router.post('/opening-balances', requireAdminOrAbove, idempotency, ctrl.uploadOpeningBalances);
+// Territory sheet: dealer + rep, UPDATEs salesman_id on dealers that already exist.
+router.post('/rep-assignments', requireAdminOrAbove, idempotency, ctrl.uploadRepAssignments);
 router.post('/', requireAdminOrAbove, idempotency, ctrl.create);
 router.patch('/:id', requireAdminOrAbove, idempotency, ctrl.update);
 router.delete('/:id', requireAdminOrAbove, idempotency, ctrl.remove);
