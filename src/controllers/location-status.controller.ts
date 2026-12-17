@@ -16,6 +16,14 @@
  * This is deliberately honest: there is no way to read a device's location when
  * the user has turned it off, and this endpoint does not try to. It records the
  * fact that it is off.
+ *
+ * The same report carries `background_unrestricted` — whether the phone lets the
+ * app run unrestricted in the background. That is a different failure from
+ * location being off (permission is granted, the switch is on, the OS simply
+ * stops the service), and it is the usual reason a checked-in rep goes quiet
+ * mid-shift. The app has always READ the setting to decide whether to prompt;
+ * reporting it is what lets a supervisor see "this phone is restricted" instead
+ * of us inferring it from gap statistics weeks later.
  */
 import { Response } from 'express';
 import { z } from 'zod';
@@ -80,6 +88,12 @@ const bodySchema = z.object({
   services_enabled: z.boolean().optional().default(true),
   // Full/precise vs reduced (iOS)/approximate (Android). Optional.
   precise: z.boolean().optional(),
+  // May the app run unrestricted in the background?
+  //   Android: PowerManager.isIgnoringBatteryOptimizations(packageName)
+  //   iOS:     UIApplication.backgroundRefreshStatus == .available
+  // Optional, and absent on older builds — which is why the column is nullable
+  // and null means "never reported", not "restricted".
+  background_unrestricted: z.boolean().optional(),
 });
 
 // Same live-tracking kill switch used by updateUserStatus: tenants that opted
@@ -107,7 +121,7 @@ export const updateLocationStatus = asyncHandler<AuthRequest>(async (req: AuthRe
   if (!parsed.success) {
     throw new AppError(400, parsed.error.errors[0]?.message || 'Invalid location status', 'VALIDATION_ERROR');
   }
-  const { permission, services_enabled, precise } = parsed.data;
+  const { permission, services_enabled, precise, background_unrestricted } = parsed.data;
   const status = deriveStatus(permission, services_enabled);
   const now = new Date().toISOString();
 
@@ -117,7 +131,7 @@ export const updateLocationStatus = asyncHandler<AuthRequest>(async (req: AuthRe
   // without a second round-trip.
   const { data: current, error: readErr } = await supabaseAdmin
     .from('users')
-    .select('location_status, name, supervisor_id, org_id, client_id')
+    .select('location_status, background_unrestricted, name, supervisor_id, org_id, client_id')
     .eq('id', user.id)
     .maybeSingle();
   if (readErr) throw new AppError(500, readErr.message, 'DB_ERROR');
@@ -127,6 +141,17 @@ export const updateLocationStatus = asyncHandler<AuthRequest>(async (req: AuthRe
   const update: Record<string, unknown> = { location_status: status };
   if (precise !== undefined) update.location_precise = precise;
   if (changed) update.location_status_updated_at = now;
+
+  // Same rule as location_status: stamp the timestamp only on a real transition,
+  // so "restricted since" means since it changed, not since the last resume (the
+  // app reports on every foreground, which would otherwise reset it constantly).
+  // A build that doesn't send the field leaves both columns exactly as they were.
+  if (background_unrestricted !== undefined) {
+    update.background_unrestricted = background_unrestricted;
+    if ((current?.background_unrestricted ?? null) !== background_unrestricted) {
+      update.background_unrestricted_updated_at = now;
+    }
+  }
 
   const { error } = await supabaseAdmin.from('users').update(update).eq('id', user.id);
   if (error) throw new AppError(500, error.message, 'DB_ERROR');
@@ -142,5 +167,5 @@ export const updateLocationStatus = asyncHandler<AuthRequest>(async (req: AuthRe
     }, status).catch(() => {});
   }
 
-  sendSuccess(res, { location_status: status, changed }, 'Location status updated');
+  sendSuccess(res, { location_status: status, changed, background_unrestricted: background_unrestricted ?? null }, 'Location status updated');
 });
