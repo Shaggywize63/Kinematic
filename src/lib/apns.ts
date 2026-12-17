@@ -98,13 +98,29 @@ async function providerToken(): Promise<string> {
 }
 
 /**
- * Send one alert push to a single iOS device token. Resolves with a result
- * describing whether the token should be retired. Never throws — transport
- * errors resolve as { ok:false } so callers can stamp the row and move on.
+ * POST one payload to APNs for a single device token.
+ *
+ * Shared by the alert sender and the silent wake-up sender. The only things that
+ * differ between the two are the payload and two headers — and Apple is strict
+ * about that pairing: `apns-push-type: background` with `apns-priority: 10` is
+ * rejected outright with `BadPriority`, and a background payload carrying an
+ * `alert` is delivered as a visible banner. So the push type and priority travel
+ * together here rather than having defaults a caller can forget to override.
+ *
+ * Never throws — transport errors resolve as { ok:false } so callers can stamp
+ * the row and move on.
  */
-export async function sendApns(
+async function postApns(
   deviceToken: string,
-  msg: { title: string; body: string; data?: Record<string, string> }
+  payload: string,
+  opts: {
+    pushType: 'alert' | 'background';
+    priority: '5' | '10';
+    /** Unix seconds after which APNs stops trying. Omitted = store and retry indefinitely. */
+    expirationEpoch?: number;
+    /** APNs coalescing key: a newer push with the same id replaces an undelivered one. */
+    collapseId?: string;
+  }
 ): Promise<ApnsResult> {
   if (!apnsEnabled) return { ok: false, unregistered: false, status: 0, reason: 'apns-disabled' };
 
@@ -115,16 +131,6 @@ export async function sendApns(
     logger.error(`[apns] failed to sign provider token: ${e?.message || e}`);
     return { ok: false, unregistered: false, status: 0, reason: 'jwt-sign-failed' };
   }
-
-  const payload = JSON.stringify({
-    // Custom branded alert tone — the file `kinematic_notification.wav` is
-    // bundled in the iOS app (Kinematic-iOS). It must match the bundled
-    // filename exactly; iOS falls back to silence (not the system default) if
-    // the installed build predates the bundled sound, so it takes effect once
-    // users update to the build that carries the file.
-    aps: { alert: { title: msg.title, body: msg.body }, sound: APNS_SOUND },
-    ...(msg.data || {}),
-  });
 
   return new Promise<ApnsResult>((resolve) => {
     const client = http2.connect(HOST);
@@ -143,8 +149,10 @@ export async function sendApns(
       ':path': `/3/device/${deviceToken}`,
       authorization: `bearer ${jwt}`,
       'apns-topic': BUNDLE_ID,
-      'apns-push-type': 'alert',
-      'apns-priority': '10',
+      'apns-push-type': opts.pushType,
+      'apns-priority': opts.priority,
+      ...(opts.expirationEpoch !== undefined ? { 'apns-expiration': String(opts.expirationEpoch) } : {}),
+      ...(opts.collapseId ? { 'apns-collapse-id': opts.collapseId } : {}),
       'content-type': 'application/json',
     });
 
@@ -164,5 +172,60 @@ export async function sendApns(
     });
     req.on('error', (err: any) => done({ ok: false, unregistered: false, status: 0, reason: err?.message }));
     req.end(payload);
+  });
+}
+
+/**
+ * Send one alert push to a single iOS device token. Resolves with a result
+ * describing whether the token should be retired.
+ */
+export async function sendApns(
+  deviceToken: string,
+  msg: { title: string; body: string; data?: Record<string, string> }
+): Promise<ApnsResult> {
+  const payload = JSON.stringify({
+    // Custom branded alert tone — the file `kinematic_notification.wav` is
+    // bundled in the iOS app (Kinematic-iOS). It must match the bundled
+    // filename exactly; iOS falls back to silence (not the system default) if
+    // the installed build predates the bundled sound, so it takes effect once
+    // users update to the build that carries the file.
+    aps: { alert: { title: msg.title, body: msg.body }, sound: APNS_SOUND },
+    ...(msg.data || {}),
+  });
+  return postApns(deviceToken, payload, { pushType: 'alert', priority: '10' });
+}
+
+/** How long a silent wake-up stays worth delivering. Mirrors the FCM path's 10-minute TTL. */
+const SILENT_TTL_S = 10 * 60;
+
+/**
+ * Send one SILENT (background) push: no alert, no sound, no badge — the app is
+ * handed the payload in the background and the rep sees nothing.
+ *
+ * This is the iOS counterpart of the data-only high-priority FCM message the
+ * tracking watchdog sends to Android. It is deliberately a weaker promise than
+ * the Android one: iOS throttles background pushes at its own discretion, will
+ * not deliver one to an app the user force-quit, and requires the app to carry
+ * the `remote-notification` UIBackgroundMode. Treat a 200 here as "APNs accepted
+ * it", not as "the app woke up".
+ *
+ * `content-available: 1` must be the ONLY thing in `aps` — adding an alert or a
+ * sound turns it into a visible notification, which for a watchdog wake-up would
+ * mean buzzing a rep's phone every few minutes.
+ */
+export async function sendApnsSilent(
+  deviceToken: string,
+  data: Record<string, string>,
+  opts: { collapseId?: string } = {}
+): Promise<ApnsResult> {
+  const payload = JSON.stringify({
+    aps: { 'content-available': 1 },
+    ...data,
+  });
+  return postApns(deviceToken, payload, {
+    pushType: 'background',
+    priority: '5',
+    expirationEpoch: Math.floor(Date.now() / 1000) + SILENT_TTL_S,
+    collapseId: opts.collapseId,
   });
 }
