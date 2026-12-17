@@ -554,7 +554,7 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
   
   let execQuery = supabaseAdmin
     .from('users')
-    .select('id, name, employee_id, role, org_role_id, org_role:org_roles!org_role_id(name, data_scope), battery_percentage, device_model, device_brand, os_version, last_latitude, last_longitude, last_location_updated_at, location_status, location_precise, location_status_updated_at, zone_id, zones!zone_id(name, city, meeting_lat, meeting_lng)')
+    .select('id, name, employee_id, role, org_role_id, org_role:org_roles!org_role_id(name, data_scope), battery_percentage, device_model, device_brand, os_version, last_latitude, last_longitude, last_location_updated_at, location_status, location_precise, location_status_updated_at, background_unrestricted, background_unrestricted_updated_at, zone_id, zones!zone_id(name, city, meeting_lat, meeting_lng)')
     .eq('org_id', user.org_id)
     // Deactivated / soft-deleted reps must never appear on the live map — a
     // stale last-known fix would otherwise keep an ex-employee as a dot.
@@ -682,6 +682,12 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
       location_status: fe.location_status ?? null,
       location_precise: fe.location_precise ?? null,
       location_status_updated_at: fe.location_status_updated_at || null,
+      // Whether the phone lets the app run unrestricted in the background. False is
+      // the commonest reason a checked-in rep with location ON still goes quiet, so
+      // the map can name that cause instead of listing possibilities. Null = the
+      // build doesn't report it yet (NOT "restricted").
+      background_unrestricted: fe.background_unrestricted ?? null,
+      background_unrestricted_updated_at: fe.background_unrestricted_updated_at || null,
       // GPS-integrity signals from the latest heartbeat (null when the app
       // build doesn't send them / no ping in 24h).
       is_mock: integrityByUser.get(fe.id)?.is_mock ?? null,
