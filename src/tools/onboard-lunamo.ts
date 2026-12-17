@@ -25,8 +25,8 @@ import { adminClientFor } from '../lib/projects';
 const PROJECT = 'kinematic';
 
 // Fixed identifiers so re-runs converge on the same rows.
-const ORG_ID = '26623fd9-806d-406f-97a8-8412fe0bff15';
-const CLIENT_ID = '1b4fd0dc-d895-4bf8-994b-1298f1b092de';
+let ORG_ID = '26623fd9-806d-406f-97a8-8412fe0bff15';   // overwritten by the existing client's org when Lunamo was already created in Client Management
+let CLIENT_ID = '1b4fd0dc-d895-4bf8-994b-1298f1b092de'; // overwritten by the existing Lunamo client when present
 const ORG_NAME = 'Lunamo Cafe';
 const ORG_SLUG = 'lunamo-cafe';
 
@@ -35,12 +35,13 @@ const ORG_SLUG = 'lunamo-cafe';
 // timeline the call log hangs off; `whatsapp` is the missed-call message; the rest are the
 // IVR click-to-call button and recording analysis. Review against --inspect output.
 const ALLOW_MODULES = [
+  'crm', // the CRM shell itself
   'ivr_call', 'crm_conversation_intel',
   'crm_leads', 'crm_contacts', 'crm_activities',
-  'whatsapp', 'crm_settings',
+  'crm_whatsapp', 'crm_settings',
+  'users',
 ];
-// Universal-style capability the admin needs on the role to manage staff logins.
-const ROLE_EXTRA = ['users'];
+const ROLE_EXTRA: string[] = [];
 
 const MODE: 'inspect' | 'dry-run' | 'commit' =
   process.argv.includes('--commit') ? 'commit'
@@ -85,6 +86,12 @@ async function ensureLogin(email: string, password: string, name: string): Promi
 async function main() {
   log(`[onboard-lunamo] mode=${MODE} project=${PROJECT}`);
   const ownerOrg = await resolveOwnerOrg();
+  // Lunamo may already exist (created from Client Management): adopt it, never duplicate it.
+  const existing = (await db.from('clients').select('id, org_id').ilike('name', ORG_NAME).maybeSingle()).data as any;
+  if (existing) {
+    CLIENT_ID = existing.id; ORG_ID = existing.org_id;
+    log(`adopting existing client ${CLIENT_ID} (org ${ORG_ID})`);
+  }
   const cat = (await db.from('modules').select('id,package').limit(1000)).data as any[] | null;
   if (!cat) throw new Error('modules catalog unreadable');
   const present = ALLOW_MODULES.filter((m) => cat.some((c) => c.id === m));
