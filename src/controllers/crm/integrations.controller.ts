@@ -44,6 +44,7 @@ import type { ProviderId, IntegrationRow } from '../../services/crm/integrations
 import { ingestCallRecording } from '../../services/crm/ai/callRecordingIngest.service';
 import { deriveCallKey, claimForIngest, markIngested, markCallStatus, recordCallReport } from '../../services/crm/ai/telephonyCallLog.service';
 import { parseCallReport } from '../../services/crm/ai/callMetrics';
+import { maybeSendMissedCallWhatsapp } from '../../services/crm/ai/missedCallWhatsapp.service';
 import * as metaOAuth from '../../services/integrations/metaOAuth.service';
 import { logger } from '../../lib/logger';
 
@@ -486,11 +487,17 @@ export const inboundWebhook = asyncHandler<Request>(async (req, res) => {
     // Track the call itself (incoming / outgoing / missed, answer delay) for every
     // report, recorded or not — before the recording ingest below may skip it.
     if (callKey) {
-      await recordCallReport(integration.org_id, 'callerdesk', callKey, parseCallReport(body), {
+      const metrics = parseCallReport(body);
+      await recordCallReport(integration.org_id, 'callerdesk', callKey, metrics, {
         client_id: (integration as { client_id?: string | null }).client_id ?? null,
         integration_id,
         campid: body.campid != null ? String(body.campid) : callKey,
         call_sid: body.CallSid != null ? String(body.CallSid) : null,
+      });
+      // Missed incoming call → WhatsApp follow-up (off unless enabled in the integration config).
+      await maybeSendMissedCallWhatsapp({
+        org_id: integration.org_id, provider: 'callerdesk', call_key: callKey, metrics,
+        integrationConfig: (integration as { config?: Record<string, unknown> | null }).config ?? null,
       });
     }
     if (callKey) {

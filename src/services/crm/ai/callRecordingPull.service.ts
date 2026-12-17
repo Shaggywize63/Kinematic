@@ -26,6 +26,7 @@ import { ingestExternalRecording } from './conversationIntel.service';
 import { ingestCallRecording, type CallRecordingIntegration } from './callRecordingIngest.service';
 import { claimForIngest, markIngested, markCallStatus, getCall, recordCallReport } from './telephonyCallLog.service';
 import { parseCallReport } from './callMetrics';
+import { maybeSendMissedCallWhatsapp } from './missedCallWhatsapp.service';
 
 const PROVIDER = 'callerdesk';
 const MAX_AUDIO_BYTES = 40 * 1024 * 1024; // 40MB — a long call at phone bitrate
@@ -222,9 +223,12 @@ export async function reconcileCallRecordings(opts?: {
       // Log the call's outcome + timings for every row (missed ones have no audio and
       // are skipped by ingestOne below, but still need to show in call tracking).
       if (callKey) {
-        await recordCallReport(integ.org_id, PROVIDER, callKey, parseCallReport({
-          ...row as Record<string, unknown>, Direction: row.Flow_type,
-        }), { client_id: integ.client_id, integration_id: integ.id, campid: callKey, call_sid: callKey });
+        const metrics = parseCallReport({ ...row as Record<string, unknown>, Direction: row.Flow_type });
+        await recordCallReport(integ.org_id, PROVIDER, callKey, metrics,
+          { client_id: integ.client_id, integration_id: integ.id, campid: callKey, call_sid: callKey });
+        await maybeSendMissedCallWhatsapp({
+          org_id: integ.org_id, provider: PROVIDER, call_key: callKey, metrics, integrationConfig: integ.config,
+        });
       }
       const outcome = await ingestOne(integ, row);
       if (outcome === 'ingested') result.ingested++;
