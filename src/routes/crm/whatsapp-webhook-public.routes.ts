@@ -22,6 +22,7 @@ import * as whatsappSvc from '../../services/crm/whatsapp.service';
 import { handleInboundReply as handlePrequalReply } from '../../services/crm/ai/leadPrequal.service';
 import { handleInboundMessageSentiment } from '../../services/crm/ai/sentimentEscalation.service';
 import { handleRepLeadMessage, leadMessageKind } from '../../services/crm/whatsappVoiceLead.service';
+import { handleRepUpdateMessage, updateMessageKind } from '../../services/crm/whatsappQuickUpdate.service';
 import { handleApprovalTap, isApprovalPayload } from '../../services/whatsappApprovals.service';
 
 const router = Router();
@@ -147,6 +148,12 @@ router.post('/', async (req, res) => {
             // context travels with the promise.
             if (leadMessageKind(m)) {
               void handleRepLeadMessage(orgId, m).catch((e) => logger.warn(`[whatsapp-webhook] voice lead failed: ${e?.message || e}`));
+            }
+            // "update <lead>, <note>" / "log …" text or voice: a rep logs an activity on one of their
+            // OWN existing leads without opening the app. Same opt-in + detached shape as the lead flow
+            // above (and mutually exclusive with it — leadMessageKind only matches "lead …").
+            if (updateMessageKind(m)) {
+              void handleRepUpdateMessage(orgId, m).catch((e) => logger.warn(`[whatsapp-webhook] quick update failed: ${e?.message || e}`));
             }
             // Module 2 (conversational pre-qualification bot): continue a bot
             // conversation if this phone has one in flight — a no-op for every
