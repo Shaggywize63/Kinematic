@@ -177,6 +177,13 @@ async function processAsync(id: string): Promise<void> {
       `KINI analyzed your call${intent}. Tap to see positives, gaps and next steps.`,
       { type: 'conversation_ready', recording_id: id, lead_id: r.lead_id });
 
+    // Part of the "make the CRM easy to keep updated" push: a rep who recorded a call already did
+    // the work (talking to the customer) — they shouldn't ALSO have to open the activity form and
+    // retype what happened. Auto-log the call as a completed Activity from what KINI already
+    // extracted, same shape as leadPrequal.service.ts's auto-logged note. Best-effort: must never
+    // affect the recording's own `complete` status above.
+    void createActivityFromRecording(r, id, insights);
+
     // Call Insights → score / NBA / win-probability link. The call was just
     // analyzed for this lead, so refresh the lead's score + Next Best Action
     // (and, if the lead has a deal, that deal's win-probability + NBA) to
@@ -194,6 +201,40 @@ async function fail(id: string, message: string) {
   await supabaseAdmin.from('conversation_recordings').update({
     status: 'failed', error: String(message).slice(0, 2000), updated_at: new Date().toISOString(),
   }).eq('id', id);
+}
+
+/**
+ * Auto-log an analyzed call recording as a completed Activity on its lead, so the timeline shows
+ * the call happened without the rep typing anything. `recordingId` goes in metadata so this is
+ * traceable back to the recording it came from; `fired` guards against a stray double-call from
+ * two processAsync races landing on the same recording (the row itself is only ever processed
+ * once, but this stays defensive — createActivity has no unique index to lean on instead).
+ */
+async function createActivityFromRecording(r: any, recordingId: string, insights: any): Promise<void> {
+  try {
+    const { data: already } = await supabaseAdmin.from('crm_activities')
+      .select('id').eq('org_id', r.org_id).contains('metadata', { recording_id: recordingId }).limit(1).maybeSingle();
+    if (already) return;
+
+    const stage = insights?.intent?.stage ? String(insights.intent.stage).replace(/_/g, ' ') : null;
+    await supabaseAdmin.from('crm_activities').insert({
+      org_id: r.org_id,
+      client_id: r.client_id ?? null,
+      type: 'call',
+      status: 'completed',
+      completed_at: r.created_at || new Date().toISOString(),
+      duration_seconds: r.duration_seconds ?? null,
+      subject: stage ? `Call: ${stage}` : 'Call (AI analyzed)',
+      outcome: insights?.sentiment?.overall || null,
+      body: insights?.summary || null,
+      lead_id: r.lead_id,
+      owner_id: r.user_id,
+      assigned_to: r.user_id,
+      metadata: { source: 'call_recording_auto', recording_id: recordingId },
+    });
+  } catch (e: unknown) {
+    logger.warn(`[conv-intel] auto-activity for recording ${recordingId} failed: ${(e as Error)?.message || e}`);
+  }
 }
 
 /**
