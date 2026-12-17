@@ -384,22 +384,26 @@ export async function upcomingInvoices(s: FinanceScope, query: Record<string, un
   const until = addDays(t, horizon);
 
   const { data, error } = await scoped(db().from('finance_documents').select(
-    'id,number,customer_id,customer_snapshot,next_invoice_date,recurrence_interval,recurrence_custom_every,recurrence_custom_unit,total,taxable_value,tax_total'), s)
+    'id,number,customer_id,customer_snapshot,next_invoice_date,recurrence_interval,recurrence_custom_every,recurrence_custom_unit,total,taxable_value,tax_total,shared_at,sent_at'), s)
     .eq('doc_type', 'invoice')
     .eq('recurrence_enabled', true)
     .is('deleted_at', null)
     .neq('status', 'void')
-    // Once the invoice has been shared (public link shared) or sent (emailed / marked sent),
-    // it's been dealt with — drop it from the Upcoming list.
-    .is('shared_at', null)
-    .is('sent_at', null)
     .not('next_invoice_date', 'is', null)
     .lte('next_invoice_date', until)
     .order('next_invoice_date', { ascending: true })
     .limit(500);
   if (error) throw fail(error);
 
-  const rows = (data ?? []) as Array<Record<string, unknown>>;
+  // A recurring invoice is sent once when first raised and then repeats, so its sent_at / shared_at
+  // is in the past while the NEXT occurrence is still upcoming — that must NOT hide it. Hide it only
+  // once THIS cycle has been billed: the invoice was shared or sent on/after its next_invoice_date.
+  const dealtWith = (d: Record<string, unknown>, next: string) => {
+    const on = (v: unknown) => typeof v === 'string' && v.slice(0, 10) >= next;
+    return on(d.shared_at) || on(d.sent_at);
+  };
+  const rows = ((data ?? []) as Array<Record<string, unknown>>)
+    .filter((d) => !dealtWith(d, String(d.next_invoice_date)));
   const items = rows.map((d) => {
     const next = String(d.next_invoice_date);
     const total = Number(d.total) || 0;
