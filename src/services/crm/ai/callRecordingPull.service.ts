@@ -24,7 +24,8 @@ import { supabaseAdmin } from '../../../lib/supabase';
 import { logger } from '../../../lib/logger';
 import { ingestExternalRecording } from './conversationIntel.service';
 import { ingestCallRecording, type CallRecordingIntegration } from './callRecordingIngest.service';
-import { claimForIngest, markIngested, markCallStatus, getCall } from './telephonyCallLog.service';
+import { claimForIngest, markIngested, markCallStatus, getCall, recordCallReport } from './telephonyCallLog.service';
+import { parseCallReport } from './callMetrics';
 
 const PROVIDER = 'callerdesk';
 const MAX_AUDIO_BYTES = 40 * 1024 * 1024; // 40MB — a long call at phone bitrate
@@ -218,6 +219,13 @@ export async function reconcileCallRecordings(opts?: {
       }
       seen++;
       result.calls_seen++;
+      // Log the call's outcome + timings for every row (missed ones have no audio and
+      // are skipped by ingestOne below, but still need to show in call tracking).
+      if (callKey) {
+        await recordCallReport(integ.org_id, PROVIDER, callKey, parseCallReport({
+          ...row as Record<string, unknown>, Direction: row.Flow_type,
+        }), { client_id: integ.client_id, integration_id: integ.id, campid: callKey, call_sid: callKey });
+      }
       const outcome = await ingestOne(integ, row);
       if (outcome === 'ingested') result.ingested++;
       else if (outcome === 'error') result.errors++;
