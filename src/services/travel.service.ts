@@ -17,9 +17,10 @@
  *   of its own but still moves where the rep last was.
  *
  * Leg km. The user's `work_activity` fixes inside the leg's time range (plus the two anchor points)
- * are summed with sumTrailKm (mock/suspect fixes skipped; single hops > 20 km and speeds > 150 km/h
- * dropped as jumps/teleports). Unlike the expense-mileage suggestion, the report does NOT drop a hop
- * just because the two fixes are far apart in time (`maxGapMin: Infinity`): a plausible-speed straight
+ * are summed with sumTrailKm (mock/suspect fixes skipped; speeds > 150 km/h dropped as
+ * jumps/teleports). Unlike the expense-mileage suggestion, the report does NOT drop a hop just because
+ * the two fixes are far apart in time, nor because the hop itself is long
+ * (`maxGapMin: Infinity, maxSegmentKm: Infinity` — the two go together): a plausible-speed straight
  * line between two real fixes is a lower bound on the distance travelled, and it is the same polyline
  * the map draws, so the number and the route agree — a sparse trail no longer collapses to ~0 km. When
  * the trail cannot carry the leg (fewer than 2 usable fixes) the straight-line haversine between the two
@@ -422,9 +423,18 @@ export function computeDayTravel(input: BuildDayTravelInput): DayTravelComputati
     if (to.kind !== 'now' && toPt) pts.push({ lat: toPt.lat, lng: toPt.lng, captured_at: to.at });
     // Count distance across every plausible hop, however far apart the fixes are in time: the report
     // must match the route the map draws, and the straight line between two real, plausible-speed fixes
-    // is a sound lower bound. The hop-size and speed guards still reject jumps/teleports. (The expense
-    // mileage suggestion keeps the strict ~10-min gap — see sumTrailKm's SumTrailOptions.)
-    const sum = sumTrailKm(pts, { maxGapMin: Infinity });
+    // is a sound lower bound. (The expense mileage suggestion keeps the strict ~10-min gap and the 20 km
+    // hop ceiling — see sumTrailKm's SumTrailOptions.)
+    //
+    // The hop ceiling goes with the gap. Lifting the gap but keeping a fixed 20 km hop limit cancelled
+    // much of what the lifted gap was for: a phone that stops reporting for half an hour mid-drive comes
+    // back one long hop later, and that hop is real driving at an ordinary speed. One such hop — 21.44 km
+    // over 35 min, 36.7 km/h — made a 50 km Shivamogga–Shikaripura leg report 23 km. Over an unbounded
+    // gap the implied-speed guard (MAX_SPEED_KMH, still enforced) is the bound that means something: it
+    // rejects the teleport that a bad fix produces, while a plausible-speed hop is counted however long
+    // the device was quiet. A fixed distance ceiling can only ask "did the rep travel far?", which is not
+    // the question.
+    const sum = sumTrailKm(pts, { maxGapMin: Infinity, maxSegmentKm: Infinity });
 
     if (valid.length >= 2 && sum.segments_counted >= 1) return { km: round2(sum.km), method: 'gps_trail', toPt };
     if (from.pt && toPt) return { km: round2(haversineKm(from.pt.lat, from.pt.lng, toPt.lat, toPt.lng)), method: 'straight_line', toPt };
