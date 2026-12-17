@@ -9,7 +9,7 @@ import {
   buildDayTravel, computeDayTravel, getDayTravel, getDayTravelComputation, normalizeVisit, shiftWindow, OPEN_SHIFT_MAX_MS,
   type RawVisitRow, type TrailRow, type TravelAttendanceRow, type TravelFetchers,
 } from '../src/services/travel.service';
-import { haversineKm, sumTrailKm } from '../src/services/expenses/trail';
+import { haversineKm, sumTrailKm, MAX_SPEED_KMH } from '../src/services/expenses/trail';
 
 const DATE = '2026-10-09';
 const USER = '22222222-2222-4222-8222-222222222222';
@@ -479,6 +479,79 @@ describe('the shared trail maths is still mileageFromTrail\'s', () => {
     expect(d.segments_counted).toBe(2);
     expect(d.segments_stationary).toBe(0);
     expect(d.km).toBeGreaterThan(0.05);
+  });
+
+  // ── the hop ceiling goes with the gap ──────────────────────────────────────────────────────────
+  // Real data, 16 Dec 2026: a rep drove Shivamogga -> Shikaripura while his phone stopped reporting for
+  // 35 minutes. The journey came back as ONE 21.44 km hop at 36.8 km/h — ordinary highway driving — and
+  // the fixed 20 km ceiling discarded it whole, so a 50 km leg reported 23 km. The report therefore
+  // lifts the ceiling as well as the gap; the speed guard is what still rejects a bad fix.
+  describe('maxSegmentKm', () => {
+    // The two fixes either side of the silence, 35 min apart: 21.438 km at 36.8 km/h.
+    const A = { lat: 13.9458908, lng: 75.5647360 };
+    const B = { lat: 14.1244282, lng: 75.4897299 };
+    const longHop = [
+      { ...A, captured_at: t('10:39') },
+      { ...B, captured_at: t('11:14') },
+    ];
+    const hopKm = haversineKm(A.lat, A.lng, B.lat, B.lng);
+
+    it('the hop really is over the old ceiling and at a plausible speed', () => {
+      expect(hopKm).toBeCloseTo(21.438, 2);                    // over the 20 km ceiling...
+      expect(hopKm / (35 / 60)).toBeCloseTo(36.8, 1);           // ...at 36.8 km/h: a drive, not a teleport
+      expect(hopKm / (35 / 60)).toBeLessThan(MAX_SPEED_KMH);
+    });
+
+    it('by default (the expense rule) the long hop is still dropped', () => {
+      expect(sumTrailKm(longHop, { maxGapMin: Infinity })).toMatchObject({ km: 0, segments_counted: 0, segments_skipped: 1 });
+    });
+
+    it('with the ceiling lifted it is counted in full', () => {
+      const s = sumTrailKm(longHop, { maxGapMin: Infinity, maxSegmentKm: Infinity });
+      expect(s.segments_counted).toBe(1);
+      expect(s.segments_skipped).toBe(0);
+      expect(s.km).toBeCloseTo(hopKm, 6);
+    });
+
+    // Lifting the ceiling must not also admit teleports: the speed guard is now load-bearing.
+    it('a teleport is still rejected with the ceiling lifted', () => {
+      const teleport = [
+        { lat: 13.0, lng: 80.2, captured_at: t('10:00') },
+        { lat: 19.0, lng: 72.8, captured_at: t('10:30') },      // Chennai -> Mumbai in 30 min
+      ];
+      expect(sumTrailKm(teleport, { maxGapMin: Infinity, maxSegmentKm: Infinity }))
+        .toMatchObject({ km: 0, segments_counted: 0, segments_skipped: 1 });
+    });
+
+    it('an explicit ceiling is honoured between the two', () => {
+      expect(sumTrailKm(longHop, { maxGapMin: Infinity, maxSegmentKm: 21 }).segments_counted).toBe(0);
+      expect(sumTrailKm(longHop, { maxGapMin: Infinity, maxSegmentKm: 22 }).segments_counted).toBe(1);
+    });
+
+    // The guards above are only half the fix: the REPORT has to ask for the lifted ceiling. Driving
+    // sumTrailKm directly passes whether or not travel.service.ts does, so this case goes through the
+    // day-travel computation itself — revert `maxSegmentKm: Infinity` at that call site and it fails.
+    it('the day report counts the long hop (the call site asks for the lifted ceiling)', () => {
+      // A lone long hop would fall back to the straight line and come out right by accident, which is
+      // why the bug hid: the real leg carried 18 fixes, so it took the gps_trail branch and the dropped
+      // hop just vanished from the sum. One short hop after the long one reproduces that exactly.
+      const D = { lat: B.lat + 0.01, lng: B.lng };               // ~1.11 km on from B
+      const r = run({
+        attendance: att({
+          checkin_at: t('10:38'), checkout_at: t('11:20'),
+          checkin_lat: A.lat, checkin_lng: A.lng, checkout_lat: D.lat, checkout_lng: D.lng,
+        }),
+        trail: [
+          { lat: A.lat, lng: A.lng, captured_at: t('10:39') },
+          { lat: B.lat, lng: B.lng, captured_at: t('11:14') },   // the long hop: 35 min at 36.8 km/h
+          { lat: D.lat, lng: D.lng, captured_at: t('11:19') },   // a normal 5-min hop
+        ],
+      });
+      const shortHopKm = haversineKm(B.lat, B.lng, D.lat, D.lng);
+      expect(r.method).toBe('gps_trail');                        // the branch the bug hid behind
+      expect(r.total_km).toBeCloseTo(hopKm + shortHopKm, 1);     // the whole journey...
+      expect(r.total_km).toBeGreaterThan(20);                    // ...not just the short hop (the bug: 1.11 km)
+    });
   });
 });
 

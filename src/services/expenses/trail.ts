@@ -6,7 +6,8 @@
  * of these hold — otherwise the trail is lost and the segment is skipped rather than fabricated:
  *   - neither end is a spoof/suspect fix (mock-location detector) — such a fix is excluded outright;
  *   - the time gap is > 0 and ≤ MAX_GAP_MIN (a longer gap means the device stopped reporting);
- *   - the single hop is ≤ MAX_SEGMENT_KM (a farther consecutive fix is a jump/bad fix);
+ *   - the single hop is ≤ MAX_SEGMENT_KM (a farther consecutive fix is a jump/bad fix) — callers that
+ *     allow long gaps lift this with `maxSegmentKm`, because over a long gap a real drive outruns it;
  *   - the implied speed is ≤ MAX_SPEED_KMH.
  *
  * Validated against real seeded trails: without the gap/hop guards a noisy day summed to thousands
@@ -16,7 +17,18 @@
 const EARTH_KM = 6371;
 export const MAX_SPEED_KMH = 150;   // faster than this between two fixes = teleport, not a drive
 export const MAX_GAP_MIN = 15;      // gap beyond this = lost trail; don't infer distance across it
-export const MAX_SEGMENT_KM = 20;   // a single consecutive-fix hop beyond this is a jump/bad fix
+/**
+ * Default ceiling on ONE consecutive-fix hop. It is a proxy for "this cannot be a drive", and it only
+ * holds while the gap is bounded too: at the ~10-min cadence the expense path assumes, a hop beyond
+ * 20 km implies > 120 km/h and is indeed a bad fix.
+ *
+ * It does NOT hold once the gap is unbounded. A phone that stops reporting for half an hour mid-drive
+ * produces one long hop at a perfectly ordinary speed — a real 21.4 km leg at 36.7 km/h over 35 min was
+ * being thrown away whole, reading 23 km for a 50 km Shivamogga–Shikaripura run. Over a long gap the
+ * implied-speed guard (MAX_SPEED_KMH) is the sound bound and this one is merely a distance the rep
+ * happened to exceed, so `maxSegmentKm` lets such a caller lift it. See SumTrailOptions.
+ */
+export const MAX_SEGMENT_KM = 20;
 
 /**
  * Stationary-jitter floor. A consumer GPS fix is only accurate to ~5–40 m, so two *distinct* fixes
@@ -74,11 +86,22 @@ export interface SumTrailOptions {
    * trail (fixes far apart in time) the straight line between two real,
    * plausible-speed fixes is a sound LOWER bound on the distance travelled, and
    * dropping it to zero made the report read ~0 km for trips the map clearly draws.
-   * The single-hop (`MAX_SEGMENT_KM`) and speed (`MAX_SPEED_KMH`) guards still reject
-   * teleports and bad fixes regardless of this value, so relaxing the gap can only
-   * move the total up toward the truth, never above the trail's polyline length.
+   * The speed guard (`MAX_SPEED_KMH`) still rejects teleports and bad fixes regardless
+   * of this value, so relaxing the gap can only move the total up toward the truth,
+   * never above the trail's polyline length. Relaxing the gap WITHOUT also relaxing
+   * `maxSegmentKm` is the trap: the hop ceiling then silently eats the very segments
+   * the long gap was meant to keep.
    */
   maxGapMin?: number;
+  /**
+   * Ceiling on one consecutive-fix hop, in km (default [MAX_SEGMENT_KM]). Pass
+   * `Infinity` to rely on the implied-speed guard alone — which is what a caller with
+   * an unbounded `maxGapMin` wants, since the two guards say the same thing once the
+   * gap is known (seg ≤ MAX_SPEED_KMH × gap), and a fixed ceiling only adds a second,
+   * gap-blind rule that discards real long-gap driving. The expense-mileage suggestion
+   * keeps the default so it never over-reimburses. See [MAX_SEGMENT_KM].
+   */
+  maxSegmentKm?: number;
   /**
    * Stationary-jitter floor in km (default [MIN_MOVE_KM]). A hop shorter than this,
    * spread over at least [JITTER_MIN_GAP_MIN], is treated as GPS noise and dropped.
@@ -91,6 +114,7 @@ export interface SumTrailOptions {
 /** Sum the haversine distance over consecutive fixes (in the order given — callers sort by time). */
 export function sumTrailKm(pts: ReadonlyArray<TrailFix>, opts: SumTrailOptions = {}): TrailSum {
   const maxGapMin = opts.maxGapMin ?? MAX_GAP_MIN;
+  const maxSegmentKm = opts.maxSegmentKm ?? MAX_SEGMENT_KM;
   const minMoveKm = opts.minMoveKm ?? MIN_MOVE_KM;
   let dist = 0, used = 0, excluded = 0, skipped = 0, counted = 0, stationary = 0;
   let prev: TrailFix | null = null;
@@ -100,7 +124,7 @@ export function sumTrailKm(pts: ReadonlyArray<TrailFix>, opts: SumTrailOptions =
       const seg = haversineKm(Number(prev.lat), Number(prev.lng), Number(p.lat), Number(p.lng));
       const dtMin = (new Date(p.captured_at).getTime() - new Date(prev.captured_at).getTime()) / 60_000;
       const speed = dtMin > 0 ? seg / (dtMin / 60) : Infinity;
-      if (dtMin > 0 && dtMin <= maxGapMin && seg <= MAX_SEGMENT_KM && speed <= MAX_SPEED_KMH) {
+      if (dtMin > 0 && dtMin <= maxGapMin && seg <= maxSegmentKm && speed <= MAX_SPEED_KMH) {
         // Stationary GPS jitter: a sub-floor move spread over a real gap is noise, not travel.
         // Dense real trails (fixes < JITTER_MIN_GAP_MIN apart) keep their short, genuine steps.
         if (seg < minMoveKm && dtMin >= JITTER_MIN_GAP_MIN) {
