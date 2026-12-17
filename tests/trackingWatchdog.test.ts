@@ -72,12 +72,22 @@ describe('tracking watchdog', () => {
     expect((await runTrackingWatchdog({ now: NOW })).sent).toBe(1);
   });
 
-  it('respects a long configured cadence: stale is 2x the cadence, not a flat 30 min', async () => {
+  it('respects a long configured cadence: one period plus the grace, not a flat floor', async () => {
     seed([rep('slow', { last_location_updated_at: minsAgo(40) })], { cadence: 3600 }); // hourly pings: 40 min is normal
     expect((await runTrackingWatchdog({ now: NOW })).sent).toBe(0);
     resetTrackingWatchdog();
-    seed([rep('slow', { last_location_updated_at: minsAgo(130) })], { cadence: 3600 }); // > 2 h: genuinely stale
+    seed([rep('slow', { last_location_updated_at: minsAgo(70) })], { cadence: 3600 }); // > 1 h 5 min: genuinely stale
     expect((await runTrackingWatchdog({ now: NOW })).sent).toBe(1);
+  });
+
+  it('wakes a quiet phone at 15 min on the default cadence, where the old 30-min floor waited twice as long', async () => {
+    // The bug this replaced: a phone that stopped at 10:39 IST went unnoticed until 11:09 and only recovered
+    // on the next 5-minute tick, hiding ~20 km of road behind one straight chord.
+    seed([rep('quiet', { last_location_updated_at: minsAgo(16) })]); // no cadence row -> 600s default
+    expect((await runTrackingWatchdog({ now: NOW })).sent).toBe(1);
+    resetTrackingWatchdog();
+    seed([rep('quiet', { last_location_updated_at: minsAgo(14) })]);
+    expect((await runTrackingWatchdog({ now: NOW })).sent).toBe(0); // still inside one cadence + grace
   });
 
   it('never wakes the same rep twice inside the re-wake window, then wakes again after it', async () => {
@@ -138,9 +148,22 @@ describe('tracking watchdog', () => {
     expect(clears).toHaveLength(1);
   });
 
-  it('stale threshold is max(30 min, 2x cadence)', () => {
-    expect(staleAfterMs(600)).toBe(30 * 60_000);
-    expect(staleAfterMs(900)).toBe(30 * 60_000);
-    expect(staleAfterMs(3600)).toBe(2 * 3600_000);
+  it('stale threshold is one cadence period plus a 5-min grace, floored at 8 min', () => {
+    expect(staleAfterMs(300)).toBe(10 * 60_000);   // 5 min cadence  -> 10 min
+    expect(staleAfterMs(600)).toBe(15 * 60_000);   // 10 min default -> 15 min (was 30)
+    expect(staleAfterMs(900)).toBe(20 * 60_000);   // 15 min cadence -> 20 min (was 30)
+    expect(staleAfterMs(3600)).toBe(65 * 60_000);  // a long cadence is still respected
+  });
+
+  it('the floor catches a cadence so short that one period plus the grace would be under 8 min', () => {
+    expect(staleAfterMs(30)).toBe(8 * 60_000);
+    expect(staleAfterMs(120)).toBe(8 * 60_000);    // 2 min + 5 min grace = 7 min -> floored
+    expect(staleAfterMs(180)).toBe(8 * 60_000);    // exactly 8 min: the floor stops binding here
+    expect(staleAfterMs(240)).toBe(9 * 60_000);    // past it, the cadence leads again
+  });
+
+  it('re-wakes a phone that keeps dying every 10 min, not once every half hour', () => {
+    // Five of six stale phones used to get nothing on a tick because they sat in the 30-min cooldown.
+    expect(REWAKE_MS).toBe(10 * 60_000);
   });
 });
