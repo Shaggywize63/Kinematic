@@ -24,7 +24,6 @@ import { logger } from '../lib/logger';
 import { notify, notifyUsers, resolveManagers } from './notify';
 import { buildReplenishment } from './distribution/replenishment.service';
 import { istTodayISO } from '../lib/clientAccess';
-import { staleAfterMs } from './trackingWatchdog.service';
 import { isLiveTrackingDisabled } from '../lib/liveTracking';
 import { dbToday } from '../utils';
 
@@ -150,6 +149,14 @@ export async function runMissedVisitScan(
 // ───────────────────────── Field Force: tracking paused ─────────────────────
 /** Give the watchdog's silent wake-ups a chance to restore tracking before we trouble a manager. */
 const PAUSED_ALERT_FLOOR_MS = 45 * 60_000;
+/**
+ * Multiple of the org's ping cadence this scan treats as "a lot longer than normal". It used to borrow the
+ * watchdog's own `staleAfterMs`, which was fine while that was `max(30 min, 2 x cadence)`. The watchdog now
+ * fires far sooner (one cadence period plus a few minutes) because a silent wake-up is cheap and an early one
+ * saves ~20 km of road from being crossed as a straight chord. Troubling a human is not cheap, so this scan
+ * keeps the old, slower rule instead of following it down.
+ */
+const PAUSED_ALERT_CADENCE_MULTIPLE = 2;
 /** Location explicitly OFF already fires `location_off` inline (location-status.controller) — don't double up. */
 const LOCATION_OFF_STATUSES = new Set(['denied', 'services_off', 'restricted']);
 
@@ -178,8 +185,8 @@ function pingCadenceSeconds(raw: unknown): number {
  * Tracking-paused scan. A rep CHECKED IN today whose phone has STOPPED sending fixes — battery saver, app
  * closed in the background, or no signal — as opposed to location being switched off (that fires `location_off`
  * inline). The tracking watchdog already tries to wake such phones silently; when one stays quiet past
- * [PAUSED_ALERT_FLOOR_MS] (or 2× the org's ping cadence) we tell the client's own admins/managers so someone
- * can follow up — the same recipients as the location-off alert, for every client.
+ * [PAUSED_ALERT_FLOOR_MS] (or [PAUSED_ALERT_CADENCE_MULTIPLE] x the org's ping cadence, whichever is longer) we
+ * tell the client's own admins/managers so someone can follow up — the same recipients as the location-off alert, for every client.
  *
  * De-duped on the notifications ledger (via [recentlyNotifiedIds] on data.rep_id), so a rep re-alerts at most
  * once per `dedupHours` (default 3) while they stay paused, and afresh once they report again and later pause.
@@ -246,7 +253,7 @@ export async function runTrackingPausedScan(
     const lastFix = rep.last_location_updated_at ? Date.parse(rep.last_location_updated_at) : 0;
     if (!Number.isFinite(lastFix) || lastFix <= 0) continue;
     const cadence = cadenceByOrg.get(rep.org_id) || 600;
-    const threshold = Math.max(PAUSED_ALERT_FLOOR_MS, staleAfterMs(cadence));
+    const threshold = Math.max(PAUSED_ALERT_FLOOR_MS, PAUSED_ALERT_CADENCE_MULTIPLE * cadence * 1000);
     if (now - lastFix < threshold) continue;
     result.paused++;
     if (alreadyAlerted.has(rep.id)) continue;   // re-alert cadence

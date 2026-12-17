@@ -10,9 +10,12 @@
  * Deliberately conservative:
  *   - only checked-in, not checked-out reps (today, IST), active, with an Android push token;
  *   - skips tenants that opted out of live tracking (Tata hardcoded, `disable_live_tracking` flag);
- *   - "stale" = no fix for max(30 min, 2x the org's ping cadence), so a healthy phone is never woken and a
- *     long configured cadence is respected;
- *   - at most one wake-up per rep per 30 min, and a bounded number per run.
+ *   - "stale" = no fix for one whole ping cadence plus [STALE_GRACE_MS], never less than [STALE_FLOOR_MS],
+ *     so a healthy phone is not woken and a long configured cadence is still respected;
+ *   - at most one wake-up per rep per [REWAKE_MS], and a bounded number per run.
+ *
+ * How long we wait before nudging is the whole ballgame, and it used to be far too long. See
+ * [staleAfterMs] for why.
  */
 import { supabaseAdmin } from '../lib/supabase';
 import { messaging } from '../lib/firebase';
@@ -23,8 +26,23 @@ import { dbToday } from '../utils';
 
 export const WAKEUP_KIND = 'tracking_wakeup';
 const DEFAULT_CADENCE_S = 600;
-const STALE_FLOOR_MS = 30 * 60_000;
-export const REWAKE_MS = 30 * 60_000;
+
+/**
+ * Never call a phone stale sooner than this, however short its cadence. Was 30 min, which made this the
+ * binding constraint at every cadence an admin can choose (300s, 600s and 900s all resolved to 30 min
+ * under the old `2 x cadence` rule), so configuring a faster cadence did nothing for recovery speed.
+ */
+const STALE_FLOOR_MS = 8 * 60_000;
+
+/**
+ * Slack on top of one cadence period before a quiet phone counts as stale. A healthy phone reports about
+ * once per cadence, so "one period plus a few minutes" means roughly one missed ping — enough to ride out
+ * a slow fix or a slow upload without waking anybody.
+ */
+const STALE_GRACE_MS = 5 * 60_000;
+
+/** At most one wake-up per rep per this long. Was 30 min, which left five of six stale phones un-woken. */
+export const REWAKE_MS = 10 * 60_000;
 const MAX_PER_RUN = 200;
 
 const lastWoken = new Map<string, number>();
@@ -32,9 +50,24 @@ const lastWoken = new Map<string, number>();
 /** Test helper. */
 export function resetTrackingWatchdog(): void { lastWoken.clear(); }
 
-/** How long a rep may go without a fix before we nudge the phone. */
+/**
+ * How long a rep may go without a fix before we nudge the phone.
+ *
+ * This number is the size of the hole a killed tracking service leaves in the day's travel. The old rule,
+ * `max(30 min, 2 x cadence)`, meant a phone that stopped at 10:39 was not noticed until 11:09 and only
+ * recovered on the next 5-minute tick — a 30-to-35 minute blind spot. Measured over 91 KOF shifts
+ * (8-16 Dec 2026) that signature is unmistakable: the gap histogram decays to 39 gaps in the 21-26 min
+ * band, then RISES to 48 and spikes to 155 in the 31-36 min band before collapsing to 6 above it. Those
+ * 155 gaps are this function recovering, not reps driving, and at 40 km/h each one hides about 20 km of
+ * road that the trail then crosses as a single straight chord.
+ *
+ * So: one cadence period (what a healthy phone actually takes) plus [STALE_GRACE_MS], floored at
+ * [STALE_FLOOR_MS]. At KOF's effective 600s cadence that is 15 min rather than 30. The floor only binds
+ * below a 3-minute cadence, which is deliberate — a flat 8 min at a 10-minute cadence would have called
+ * two healthy intervals in five "stale" and roughly doubled every phone's GPS work.
+ */
 export function staleAfterMs(cadenceSeconds: number): number {
-  return Math.max(STALE_FLOOR_MS, 2 * cadenceSeconds * 1000);
+  return Math.max(STALE_FLOOR_MS, cadenceSeconds * 1000 + STALE_GRACE_MS);
 }
 
 function cadenceFrom(raw: unknown): number {
