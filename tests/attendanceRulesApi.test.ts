@@ -385,7 +385,9 @@ describe('`late` on attendance records', () => {
 });
 
 describe('POST /attendance/checkin and /checkout with captured_at (offline capture)', () => {
-  const GEO = { latitude: 18.52, longitude: 73.85 };
+  // A selfie is mandatory on every punch now (selfieRequiredForRole), so the
+  // fixture sends one — these cases are about offline capture, not the photo.
+  const GEO = { latitude: 18.52, longitude: 73.85, selfie_url: 'https://cdn.example.test/selfie.jpg' };
   const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
   const istDay = (iso: string) => istDateOf(iso)!;
 
@@ -807,10 +809,26 @@ describe('selfie_required (check-in / check-out)', () => {
       expect((await request(app).post('/attendance/checkin').send(GEO)).status).toBe(400);
     });
 
-    it('non-executive roles were never gated (unchanged)', async () => {
+    // The gate used to compare the role to the literal string 'executive', so
+    // every other seat — 'field_executive' included, and every seat on the
+    // hierarchy-RBAC tenants, where reps sit on sub_admin / client — punched in
+    // with no photo at all. Attendance is now a photo for everybody.
+    it.each(['field_executive', 'sub_admin', 'client', 'supervisor', 'admin', 'hr'])(
+      'role %s is gated too: no selfie, no check-in', async (role) => {
+        setRules(null);
+        setUser({ ...repA, role });
+        const res = await request(app).post('/attendance/checkin').send(GEO);
+        expect(res.status).toBe(400);
+        expect(res.body.error ?? res.body.message).toMatch(/Selfie is mandatory for check-in/);
+        expect(__mock.chainsFor('attendance').some((c) => c.ops.some((o) => o.method === 'upsert'))).toBe(false);
+      });
+
+    it('any role checks in once it sends the selfie', async () => {
       setRules(null);
-      setUser(repA);                                            // field_executive
-      expect((await request(app).post('/attendance/checkin').send(GEO)).status).toBe(201);
+      setUser({ ...repA, role: 'sub_admin' });
+      const res = await request(app).post('/attendance/checkin').send({ ...GEO, selfie_url: SELFIE });
+      expect(res.status).toBe(201);
+      expect(upsertPayload().checkin_selfie_url).toBe(SELFIE);
     });
 
     it('offline path (captured_at + Idempotency-Key) is unchanged and works without a selfie when opted out', async () => {
@@ -848,6 +866,24 @@ describe('selfie_required (check-in / check-out)', () => {
     it('unconfigured client B still requires the selfie on check-out', async () => {
       setUser(execB);
       expect((await request(app).post('/attendance/checkout').send(GEO)).status).toBe(400);
+    });
+
+    it.each(['field_executive', 'sub_admin', 'client', 'admin'])(
+      'role %s is gated on check-out too', async (role) => {
+        setRules(null);
+        setUser({ ...repA, role });
+        const res = await request(app).post('/attendance/checkout').send(GEO);
+        expect(res.status).toBe(400);
+        expect(res.body.error ?? res.body.message).toMatch(/Selfie is mandatory for check-out/);
+        expect(updatesOf('attendance')).toHaveLength(0);
+      });
+
+    it('any role checks out once it sends the selfie', async () => {
+      setRules(null);
+      setUser({ ...repA, role: 'sub_admin' });
+      const res = await request(app).post('/attendance/checkout').send({ ...GEO, selfie_url: SELFIE });
+      expect(res.status).toBe(200);
+      expect(updatePayload().checkout_selfie_url).toBe(SELFIE);
     });
   });
 });

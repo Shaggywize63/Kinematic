@@ -231,3 +231,56 @@ export const codePrefixBody = z.object({
   value: z.string({ required_error: 'value is required' }).trim().regex(/^[A-Za-z0-9-]{2,8}$/, 'Use 2 to 8 letters, digits or dashes'),
 });
 
+
+/**
+ * ORG-LEVEL HR DEFAULTS — the company policies a new employee record inherits.
+ *
+ * WHY THIS EXISTS. Statutory applicability, the tax regime, probation and notice are columns on
+ * `hrms_employees`, set per person. That is right for the record, but it left the COMPANY's own policy
+ * with nowhere to live: a firm that is PF-covered had to tick PF on every joiner by hand, and the HR
+ * onboarding wizard had no home for the answer at all. These are genuine org settings, so they are one
+ * `hrms_settings` row like the code prefix, and `createEmployee` falls back to them.
+ *
+ * It is a DEFAULT, never an override: a caller that states a value always wins, so correcting one
+ * person never fights the policy, and changing the policy never rewrites anybody already on the books.
+ */
+export const HR_DEFAULTS_KEY = 'hr_defaults';
+
+const dayOfMonth = z.number().int('Must be a whole number').min(1, 'From 1 to 31').max(31, 'From 1 to 31');
+
+export const hrDefaultsBody = z.object({
+  value: z.object({
+    payroll: z.object({
+      cycle: z.enum(['monthly', 'fortnightly', 'weekly']),
+      /** The day attendance is counted up to. 'last_day' is the common one in India. */
+      cutoff: z.enum(['last_day', '25th', '20th', '15th']),
+      /** The day of the month pay reaches an account. */
+      pay_day: dayOfMonth,
+    }).partial().optional(),
+    /** Which deductions this establishment is covered by. Each becomes a new joiner's default. */
+    statutory: z.object({
+      pf: z.boolean(), esi: z.boolean(), pt: z.boolean(),
+      lwf: z.boolean(), tds: z.boolean(), gratuity: z.boolean(),
+    }).partial().optional(),
+    tax_regime: z.enum(['new', 'old']).optional(),
+    employment: z.object({
+      probation_months: z.number().int('Must be a whole number').min(0, 'From 0 to 60').max(60, 'From 0 to 60'),
+      notice_days: z.number().int('Must be a whole number').min(0, 'From 0 to 365').max(365, 'From 0 to 365'),
+    }).partial().optional(),
+    /** What a joiner is asked for, and what an exit is taken through. Plain lists a person can edit. */
+    checklists: z.object({
+      joining: z.array(z.string().trim().min(1).max(120)).max(30, 'At most 30 items'),
+      exit: z.array(z.string().trim().min(1).max(120)).max(30, 'At most 30 items'),
+    }).partial().optional(),
+    /**
+     * The company's normal week off. Attendance is rostered per person per week, so this is the pattern
+     * a roster is built FROM rather than a roster itself — which is why it belongs here and not in the
+     * time module. `alternate` means the second day is off every other week (alternate Saturdays).
+     */
+    week_off: z.object({
+      pattern: z.enum(['sunday', 'sat_sun', 'alt_sat', 'none']),
+      days: z.array(z.number().int().min(0).max(6)).max(7),
+      alternate: z.boolean(),
+    }).partial().optional(),
+  }),
+});

@@ -41,7 +41,7 @@ import { perRouteLimit } from '../middleware/security';
 import { requireHrmsAccess, requireHrmsModule } from '../middleware/hrmsAccess';
 import { scopeOf, UUID_RE } from '../services/hrms/scope';
 import {
-  CODE_PREFIX_KEY, codePrefixBody, departmentCreate, departmentUpdate, designationCreate, designationUpdate, documentCreate, documentUpdate,
+  CODE_PREFIX_KEY, HR_DEFAULTS_KEY, codePrefixBody, hrDefaultsBody, departmentCreate, departmentUpdate, designationCreate, designationUpdate, documentCreate, documentUpdate,
   employeeCreate, employeeUpdate, entityCreate, entityUpdate, importBody, issueText, locationCreate, locationUpdate, parse, revealBody,
 } from '../services/hrms/schemas';
 import { bootstrap } from '../services/hrms/bootstrap.service';
@@ -285,6 +285,10 @@ router.get('/access-log', asyncHandler(async (req: Request, res: Response) => {
 router.put('/settings/:key', asyncHandler(async (req: Request, res: Response) => {
   if (req.params.key === payrollSettings.PAYROLL_KEY) {
     res.json(await payrollSettings.setPayrollSettings(scopeOf(req), parse(payrollSettingsBody, body(req)).overtime_rule));
+    return;
+  }
+  if (req.params.key === HR_DEFAULTS_KEY) {
+    res.json(await settings.setHrDefaults(scopeOf(req), parse(hrDefaultsBody, body(req)).value));
     return;
   }
   if (req.params.key !== CODE_PREFIX_KEY) throw new AppError(404, 'Unknown setting', 'NOT_FOUND');

@@ -54,6 +54,7 @@ import * as leadFollowUpSvc from '../services/crm/leadFollowUp.service';
 import * as leadBalanceSvc from '../services/crm/leadBalance.service';
 import * as ownerAssign from '../services/crm/ownerAssignment';
 import { fireActivityLifecycle } from '../services/crm/activityTriggers';
+import { stampLeadContactTimestamps } from '../services/crm/activityContactStamp';
 import * as marketingVisitsSvc from '../services/crm/marketingVisits.service';
 import * as placesSvc from '../services/crm/places.service';
 import { ensureLocationMaster } from '../services/crm/locationSeed';
@@ -1175,6 +1176,11 @@ leads.post('/', idempotency, wrap(async (req, res) => {
     } catch (e) {
       console.warn(`[follow_up] could not schedule the follow-up for lead ${lead.id}: ${(e as Error).message}`);
     }
+    // Universal next_follow_up_at (every tenant, not just the BMW custom field
+    // above) — creates the linked reminder activity when the create payload set one.
+    void leadFollowUpSvc.syncNextFollowUpReminder({
+      org_id: orgId(req), user_id: userId(req), lead: lead as unknown as Record<string, unknown>, previousDueAt: null,
+    });
   }
 
   // B2B (Spark & Ray): the lead's company becomes a CRM account and the logged
@@ -1859,7 +1865,7 @@ leads.patch('/:id', wrap(async (req, res) => {
   // directly, and the B2B block below reuses it when resolving the contacts.
   const { _auto_log_site_visit: _drop, _site_visit_first: _drop2, _consent: _dropConsent, contacts: leadContacts,
           group: leadGroup, group_id: leadGroupId, location: leadLocation, location_id: leadLocationId,
-          location_city: leadLocationCity, location_state: leadLocationState, plant: leadPlant,
+          location_city: leadLocationCity, location_state: leadLocationState, plant: leadPlant, site_id: leadSiteId,
           product_lines: leadProductLines, lead_contacts: leadContactLinks, ...rest } = parsed;
   // Edit RBAC — across the whole hierarchy, only the rep who CREATED
   // the lead may edit it. owner_id / assigned_to grant view, but not
@@ -1930,7 +1936,13 @@ leads.patch('/:id', wrap(async (req, res) => {
         location_city: (leadLocationCity as string | undefined) ?? null,
         location_state: (leadLocationState as string | undefined) ?? null,
         plant: (leadPlant as string | undefined) ?? null,
-        site_id: (l?.site_id as string | undefined) ?? null,
+        // The id of the EDIT's own payload, never the lead's pre-existing site_id: a
+        // typed plant name is how this form picks or renames a site (see PlantPicker),
+        // and re-sending the lead's current site_id here would pin the lookup to that
+        // row by id (findOrCreateSite trusts an id over a differing name), silently
+        // ignoring a rep's actual rename/switch. No caller sends this id today, so it
+        // resolves by name — exactly like group_id/location_id above.
+        site_id: (leadSiteId as string | undefined) ?? null,
         department: (l?.department as string | undefined) ?? null,
         requirement: (l?.requirement as string | undefined) ?? null,
         contacts: editContacts,
@@ -2069,6 +2081,14 @@ leads.post('/bulk-assign', wrap(async (req, res) => {
   // owner_assignment = 'admin_only': assigning is the whole point of this endpoint, so a non-admin is refused (403).
   await ownerAssign.assertMayChooseOwner(crmActor(req));
   res.json(await leadsSvc.bulkAssign(orgId(req), body.lead_ids, body.owner_id, userId(req)));
+}));
+leads.post('/bulk-tag', wrap(async (req, res) => {
+  const body = parse(z.object({
+    lead_ids: z.array(z.string().uuid()).min(1),
+    add: z.array(z.string().max(60)).max(20).optional(),
+    remove: z.array(z.string().max(60)).max(20).optional(),
+  }), req.body);
+  res.json(await leadsSvc.bulkTag(orgId(req), body.lead_ids, body.add ?? [], body.remove ?? []));
 }));
 // Marketing hand-off: assign/reassign a lead to a TELECALLER (+ optional calling
 // category). Unlike /bulk-assign this is intentionally NOT behind the admin-only
@@ -4332,6 +4352,7 @@ activities.post('/', idempotency, wrap(async (req, res) => {
   // Run the tenant's `activity_created` (and, for a logged-complete activity, `activity_completed`)
   // automations. Fire-and-forget: never blocks or fails the write.
   void fireActivityLifecycle(orgId(req), userId(req), null, created);
+  void stampLeadContactTimestamps(orgId(req), null, created);
   // Side-effect: mirror to the assignee/owner's Google Calendar when
   // they've connected the integration. Fire-and-forget — calendar
   // hiccups must not block the CRM write or the response.
@@ -4425,6 +4446,7 @@ activities.patch('/:id', wrap(async (req, res) => {
   }
   // `activity_completed` fires once, on the empty -> set transition of completed_at (not on later edits).
   void fireActivityLifecycle(orgId(req), userId(req), existing, updated);
+  void stampLeadContactTimestamps(orgId(req), existing, updated);
   void (async () => {
     try {
       const { pushActivity } = await import('../services/integrations/googleCalendar.service');
@@ -4634,6 +4656,7 @@ tasks.post('/', idempotency, wrap(async (req, res) => {
   const payload: Record<string, unknown> = { ...parsed, type: 'task' as const, client_id: clientId(req) };
   const createdTask = await crud.create('crm_activities', orgId(req), payload, userId(req)) as Record<string, unknown>;
   void fireActivityLifecycle(orgId(req), userId(req), null, createdTask);
+  void stampLeadContactTimestamps(orgId(req), null, createdTask);
   res.status(201).json(await stampOwnerName(createdTask));
 }));
 tasks.get('/:id', wrap(async (req, res) => res.json(await stampOwnerName(await crud.get('crm_activities', orgId(req), req.params.id, true, clientScope(req).id)))));
@@ -4647,6 +4670,7 @@ tasks.patch('/:id', wrap(async (req, res) => {
   const taskBefore = await crud.get('crm_activities', orgId(req), req.params.id, true, clientScope(req).id) as Record<string, unknown>;
   const updatedTask = await crud.update('crm_activities', orgId(req), req.params.id, payload, userId(req), clientScope(req).id) as Record<string, unknown>;
   void fireActivityLifecycle(orgId(req), userId(req), taskBefore, updatedTask);
+  void stampLeadContactTimestamps(orgId(req), taskBefore, updatedTask);
   res.json(await stampOwnerName(updatedTask));
 }));
 tasks.delete('/:id', wrap(async (req, res) => { await crud.softDelete('crm_activities', orgId(req), req.params.id, clientScope(req).id); res.status(204).end(); }));

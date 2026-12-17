@@ -11,6 +11,7 @@ import { processDueBroadcastsAllProjects } from './services/crm/broadcast.servic
 import { processDueEmailCampaignsAllProjects } from './services/crm/emailCampaign.service';
 import { runAutoReplenishmentAllProjects } from './services/distribution/replenishment.service';
 import { dispatchActivityReminders, dispatchUpcomingActivityReminders } from './services/crm/activityReminders.service';
+import { dispatchFirstResponseSlaBreaches } from './services/crm/firstResponseSla.service';
 import { runTrackingWatchdog } from './services/trackingWatchdog.service';
 import { runAttendanceSweep } from './services/attendanceSweep.service';
 import { dispatchPendingPushes } from './services/notifications.service';
@@ -388,6 +389,20 @@ if (String(process.env.CRM_ACTIVITY_REMINDER_ENABLED ?? 'true').toLowerCase() !=
       .catch((e) => logger.warn(`[activity-reminders] tick failed: ${e?.message ?? e}`));
   }, everyMs).unref();
   logger.info(`[activity-reminders] scheduler enabled (every ${everyMs / 1000}s)`);
+}
+
+// First-response SLA breaches. Opt-in per client (crm_settings.config.first_response_sla),
+// so a tenant that hasn't configured it is never scanned. Idempotent via
+// crm_leads.sla_breach_notified_at, so overlapping ticks never double-notify. Toggle with
+// CRM_FIRST_RESPONSE_SLA_ENABLED=false; tune with CRM_FIRST_RESPONSE_SLA_INTERVAL_SEC
+// (default 300s).
+if (String(process.env.CRM_FIRST_RESPONSE_SLA_ENABLED ?? 'true').toLowerCase() !== 'false') {
+  const everyMs = Math.max(60, Number(process.env.CRM_FIRST_RESPONSE_SLA_INTERVAL_SEC ?? 300)) * 1000;
+  setInterval(() => {
+    forEachProject('first-response-sla', () => dispatchFirstResponseSlaBreaches({ limit: 500 }))
+      .catch((e) => logger.warn(`[first-response-sla] tick failed: ${e?.message ?? e}`));
+  }, everyMs).unref();
+  logger.info(`[first-response-sla] scheduler enabled (every ${everyMs / 1000}s)`);
 }
 
 // KINI scheduled reminders. Drains kini_scheduled_tasks whose run_at has passed —

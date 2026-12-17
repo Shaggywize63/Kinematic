@@ -28,6 +28,11 @@ import {
   ACTIVITY_CATALOGUE, INDUSTRIES, JOB_ID, MAX_ANSWERS_BYTES, answersSummary, businessProfileText, isStepId,
   mergeAnswers, modulesFromRows, stepsFor, STEP_LABEL, type AnswerSection, type OnboardingModules, type StepId,
 } from './onboardingModel';
+import {
+  ASSET_CATEGORIES, CUTOFF_CHOICES, EXIT_STEPS, JOINING_DOCUMENTS, LEAVE_TYPE_TEMPLATES, PAY_CYCLES,
+  PRIVACY_AUDIENCES, PRIVATE_FIELDS, RATING_SCALES, REVIEW_CADENCES, RULE_FAMILIES, STATUTORY_FLAGS,
+  SURVEY_CADENCES, TIMESHEET_GRAINS, WEEK_OFF_PATTERNS,
+} from './onboardingHrms';
 
 export type OnboardingStatus = 'not_started' | 'pending' | 'in_progress' | 'completed' | 'skipped';
 
@@ -60,11 +65,41 @@ export interface OnboardingState {
   current_step: string | null;
   answers: Record<string, unknown>;
   applied: Record<string, unknown>;
-  catalogue: { activities: typeof ACTIVITY_CATALOGUE; industries: typeof INDUSTRIES };
+  /**
+   * The lists the wizard renders its choices from. Served rather than duplicated in the browser so the
+   * options a client is shown are the ones the sanitisers and the apply actually accept — a second copy
+   * in the dashboard is how a choice that cannot be saved ends up on screen.
+   */
+  catalogue: {
+    activities: typeof ACTIVITY_CATALOGUE;
+    industries: typeof INDUSTRIES;
+    hr: {
+      week_offs: typeof WEEK_OFF_PATTERNS;
+      leave_types: typeof LEAVE_TYPE_TEMPLATES;
+      statutory: typeof STATUTORY_FLAGS;
+      joining_documents: typeof JOINING_DOCUMENTS;
+      exit_steps: typeof EXIT_STEPS;
+      asset_categories: typeof ASSET_CATEGORIES;
+      private_fields: typeof PRIVATE_FIELDS;
+      privacy_audiences: typeof PRIVACY_AUDIENCES;
+      rule_families: typeof RULE_FAMILIES;
+      pay_cycles: typeof PAY_CYCLES;
+      cutoffs: typeof CUTOFF_CHOICES;
+      review_cadences: typeof REVIEW_CADENCES;
+      rating_scales: typeof RATING_SCALES;
+      timesheet_grains: typeof TIMESHEET_GRAINS;
+      survey_cadences: typeof SURVEY_CADENCES;
+    };
+  };
 }
 
 const db = (): SupabaseClient => supabaseAdmin as unknown as SupabaseClient;
-const NO_MODULES: OnboardingModules = { field_force: false, lead_management: false, supply_chain: false, expenses: false, forms: false, activities: false, users: false, analytics: false };
+/**
+ * Nothing granted. Derived rather than written out, so a flag added to `OnboardingModules` cannot be
+ * forgotten here — which is how a new module would otherwise arrive silently switched ON for a client
+ * whose grants could not be read.
+ */
+const NO_MODULES: OnboardingModules = modulesFromRows([]);
 
 /** The table not being there yet is a normal state, not a failure — see the file comment. */
 const tableMissing = (e: { code?: string; message?: string } | null | undefined): boolean =>
@@ -124,7 +159,27 @@ export async function getState(user: OnboardingUser, headerClientId?: string | n
   const empty: OnboardingState = {
     available: false, status: 'not_started', can_run: false, client: null, user: { name: user.name ?? '' },
     modules: NO_MODULES, steps: [], current_step: null, answers: {}, applied: {},
-    catalogue: { activities: ACTIVITY_CATALOGUE, industries: INDUSTRIES },
+    catalogue: {
+      activities: ACTIVITY_CATALOGUE,
+      industries: INDUSTRIES,
+      hr: {
+        week_offs: WEEK_OFF_PATTERNS,
+        leave_types: LEAVE_TYPE_TEMPLATES,
+        statutory: STATUTORY_FLAGS,
+        joining_documents: JOINING_DOCUMENTS,
+        exit_steps: EXIT_STEPS,
+        asset_categories: ASSET_CATEGORIES,
+        private_fields: PRIVATE_FIELDS,
+        privacy_audiences: PRIVACY_AUDIENCES,
+        rule_families: RULE_FAMILIES,
+        pay_cycles: PAY_CYCLES,
+        cutoffs: CUTOFF_CHOICES,
+        review_cadences: REVIEW_CADENCES,
+        rating_scales: RATING_SCALES,
+        timesheet_grains: TIMESHEET_GRAINS,
+        survey_cadences: SURVEY_CADENCES,
+      },
+    },
   };
   const client = await resolveClient(user, headerClientId);
   if (!client) return empty;
