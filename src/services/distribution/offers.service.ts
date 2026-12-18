@@ -36,6 +36,14 @@ export interface SchemeRow {
   valid_to: string | null;
   version: number;
   is_active: boolean;
+  /**
+   * The offer artwork, as a public URL from our own upload flow.
+   *
+   * Declared rather than left to the index signature because every read here
+   * is `select('*')` and `decorateScheme` spreads the row, so this is what the
+   * apps are promised: a scheme with no photo has it null, never absent.
+   */
+  image_url?: string | null;
   [k: string]: unknown;
 }
 

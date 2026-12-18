@@ -28,6 +28,12 @@ export interface AppliedScheme {
   scheme_id: string;
   scheme_version: number;
   scheme_code: string;
+  /**
+   * The scheme's own name. The code ("FGO-25") is what the office files it
+   * under; the name ("Bhendi Salar 600 free goods") is what a rep can read back
+   * to a dealer at the counter, so the checkout screens quote this.
+   */
+  scheme_name: string;
   scheme_type: string;
   inputs: unknown;
   outputs: unknown;
@@ -197,6 +203,7 @@ export async function applySchemes(
         scheme_id: s.id,
         scheme_version: s.version,
         scheme_code: s.code,
+        scheme_name: s.name,
         scheme_type: s.type,
         inputs: { line_count: inputLines.length, customer_class: ctx.customer_class, date: ctx.date },
         outputs: appliedHere,
