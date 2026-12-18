@@ -78,6 +78,47 @@ export class PricerError extends Error {
   }
 }
 
+/**
+ * The per-SKU lookups below are CHUNKED, and a failed chunk throws.
+ *
+ * One `.in('sku_id', ids)` carrying many UUIDs makes a query string the
+ * Kinematic data stack rejects outright — measured on the live stack:
+ * 318 ids -> 414, 150/100 ids -> 502, 50 ids -> 200. PostgREST's client reports
+ * that refusal as `data: null`, and this pricer read a missing row as "that SKU
+ * is not on the price list", so a long cart died with SKU_NOT_PRICED on its very
+ * FIRST line — which both apps then flattened into "Could not price cart.".
+ * Reproduced against Solar Seeds (348-SKU list, dealer-direct): 90 lines priced,
+ * 100 lines failed. A rep keying a full paper order off the slip hit it; short
+ * carts never did. `buildCatalogueItems` in orders.controller.ts already chunked
+ * at 50 for the same reason — the pricer was the half that was missed.
+ *
+ * Throwing on a chunk error is the other half of the fix: a transport failure
+ * must never again be indistinguishable from "no such row", which is what let a
+ * 414 masquerade as a pricing verdict.
+ */
+const PRICE_IN_CHUNK = 50;
+
+type ChunkResult = { data: any[] | null; error: { message?: string } | null };
+
+async function chunkedIn(
+  ids: string[],
+  table: string,
+  run: (ids: string[]) => PromiseLike<ChunkResult>,
+): Promise<any[]> {
+  const rows: any[] = [];
+  for (let i = 0; i < ids.length; i += PRICE_IN_CHUNK) {
+    const batch = ids.slice(i, i + PRICE_IN_CHUNK);
+    const { data, error } = await run(batch);
+    if (error) {
+      throw new PricerError('PRICE_LOOKUP_FAILED',
+        `Could not read ${table} for ${batch.length} of ${ids.length} items: ${error.message || 'lookup failed'}`,
+        { table, batch_size: batch.length, total: ids.length });
+    }
+    if (data) rows.push(...data);
+  }
+  return rows;
+}
+
 export async function priceCart(cart: CartLineInput[], ctx: PriceCartContext): Promise<PriceCartResult> {
   const intra = isIntraState(ctx.distributor_state_code, ctx.place_of_supply || ctx.outlet_state_code);
 
@@ -105,27 +146,30 @@ export async function priceCart(cart: CartLineInput[], ctx: PriceCartContext): P
   });
   if (!priceList) throw new PricerError('NO_PRICE_LIST', `No active price list for ${ctx.customer_class}/${region}`);
 
-  // 2. Fetch price list items for our SKUs.
+  // 2. Fetch price list items for our SKUs — CHUNKED, see chunkedIn below.
   const skuIds = Array.from(new Set(cart.map((c) => c.sku_id)));
-  const [{ data: priceItems }, { data: prodExt }, { data: skuRows }] = await Promise.all([
-    supabaseAdmin.from('price_list_items').select('sku_id, base_price, min_qty, max_qty')
-      .eq('price_list_id', priceList.id).in('sku_id', skuIds),
-    supabaseAdmin.from('product_distribution_ext')
-      .select('sku_id, hsn_code, gst_rate, cess_rate, uom, pack_size, mrp, is_active')
-      .in('sku_id', skuIds),
-    supabaseAdmin.from('skus').select('id, name, sku_code').in('id', skuIds),
+  const [priceItems, prodExt, skuRows] = await Promise.all([
+    chunkedIn(skuIds, 'price_list_items', (ids) =>
+      supabaseAdmin.from('price_list_items').select('sku_id, base_price, min_qty, max_qty')
+        .eq('price_list_id', priceList.id).in('sku_id', ids)),
+    chunkedIn(skuIds, 'product_distribution_ext', (ids) =>
+      supabaseAdmin.from('product_distribution_ext')
+        .select('sku_id, hsn_code, gst_rate, cess_rate, uom, pack_size, mrp, is_active')
+        .in('sku_id', ids)),
+    chunkedIn(skuIds, 'skus', (ids) =>
+      supabaseAdmin.from('skus').select('id, name, sku_code').in('id', ids)),
   ]);
 
-  const priceMap = new Map((priceItems || []).map((p: any) => [p.sku_id, p]));
-  const extMap = new Map((prodExt || []).map((p: any) => [p.sku_id, p]));
-  const skuMap = new Map((skuRows || []).map((s: any) => [s.id, s]));
+  const priceMap = new Map(priceItems.map((p: any) => [p.sku_id, p]));
+  const extMap = new Map(prodExt.map((p: any) => [p.sku_id, p]));
+  const skuMap = new Map(skuRows.map((s: any) => [s.id, s]));
 
   // 3. Compute per-line.
   const lines: PricedLine[] = cart.map((c, idx) => {
     const ext: any = extMap.get(c.sku_id);
     const pi: any = priceMap.get(c.sku_id);
     const sku: any = skuMap.get(c.sku_id);
-    if (!pi) throw new PricerError('SKU_NOT_PRICED', `SKU ${c.sku_id} not in active price list`, { sku_id: c.sku_id });
+    if (!pi) throw new PricerError('SKU_NOT_PRICED', `${sku?.name || `SKU ${c.sku_id}`} is not on the active price list`, { sku_id: c.sku_id, sku_name: sku?.name ?? null });
     if (ext && ext.is_active === false) throw new PricerError('SKU_INACTIVE', `SKU ${c.sku_id} is inactive`, { sku_id: c.sku_id });
     if (c.qty <= 0) throw new PricerError('INVALID_QTY', `Qty must be > 0 for ${c.sku_id}`, { sku_id: c.sku_id });
     if (pi.min_qty && c.qty < pi.min_qty) throw new PricerError('BELOW_MIN_QTY', `Min qty for ${c.sku_id} is ${pi.min_qty}`, { sku_id: c.sku_id, min_qty: pi.min_qty });
