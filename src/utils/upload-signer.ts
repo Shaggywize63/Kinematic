@@ -9,10 +9,12 @@ const SIGN_TTL_SEC = 5 * 60;
  * Distribution upload paths are deterministic and bucket-scoped:
  *   org/<org_id>/distribution/<kind>/<uuid>.<ext>
  *
- * Kinds: cheque | upi | pod | return | signature | kyc
+ * Kinds: cheque | upi | pod | return | signature | kyc | scheme | order_copy
  *   - upi: the screenshot/photo of a UPI payment (collected at payment time).
+ *   - scheme: the trade-offer artwork an admin uploads against a scheme.
+ *   - order_copy: the photographed paper order slip a rep keys an order in from.
  */
-export type UploadKind = 'cheque' | 'upi' | 'pod' | 'return' | 'signature' | 'kyc';
+export type UploadKind = 'cheque' | 'upi' | 'pod' | 'return' | 'signature' | 'kyc' | 'scheme' | 'order_copy';
 
 export function buildUploadPath(orgId: string, kind: UploadKind, ext = 'jpg') {
   const id = crypto.randomUUID();

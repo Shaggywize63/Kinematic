@@ -10,6 +10,7 @@ import { audit } from '../../utils/audit';
 import * as incentives from '../../services/distribution/incentive.service';
 import { priceCart, haversineMeters, PricerError, CartLineInput } from '../../services/order-pricer';
 import { applySchemes, SCHEME_ENGINE_VERSION } from '../../services/scheme-engine';
+import { isOurUploadUrl } from '../../utils/upload-signer';
 import { summariseTotals } from '../../services/tax';
 import { getDemoOrder, getDemoOrderList } from '../../utils/demoDistribution';
 import { notify } from '../../services/notify';
@@ -164,6 +165,10 @@ const orderInputSchema = z.object({
   dealer_name: z.string().trim().max(200).optional(),
   gps: z.object({ lat: z.number(), lng: z.number() }).optional(),
   notes: z.string().max(500).optional(),
+  // Photo of the paper order slip the rep is keying in from. Validated against
+  // the signed-upload flow below — an unchecked URL here would let a caller
+  // hang arbitrary content off an order every approver opens.
+  order_copy_url: z.string().url().max(1000).optional(),
   client_total: z.number().optional(),
 }).refine((d) => Boolean(d.outlet_id || d.distributor_id || (d.dealer_name && d.dealer_name.trim())), {
   message: 'A dealer is required (outlet, distributor, or dealer name)',
@@ -429,6 +434,7 @@ export const preview = asyncHandler(async (req: AuthRequest, res: Response) => {
     // Apply schemes (M3) then re-aggregate totals.
     const schemeOut = await applySchemes(result.lines, {
       org_id: user.org_id,
+      client_id: user.client_id ?? null,
       customer_class: ctx.customer_class,
       date: new Date().toISOString().slice(0, 10),
       outlet_id: parsed.data.outlet_id,
@@ -585,6 +591,13 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     return created(res, order, 'Order placed (Demo)');
   }
 
+  // The order-copy photo must have come out of our own signed-upload flow.
+  // Anything else is a URL a caller chose, shown to every approver who opens
+  // the order.
+  if (parsed.data.order_copy_url && !isOurUploadUrl(parsed.data.order_copy_url, user.org_id, 'order_copy')) {
+    return badRequest(res, 'That order photo was not uploaded through this app. Take the photo again from the order screen.');
+  }
+
   // Custom-order feature gate (a typed dealer and/or ad-hoc custom line items).
   const wantsCustom = Boolean(parsed.data.dealer_name && parsed.data.dealer_name.trim())
     || (parsed.data.custom_items?.length ?? 0) > 0;
@@ -618,6 +631,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     });
     schemeOut = await applySchemes(priced.lines, {
       org_id: user.org_id,
+      client_id: user.client_id ?? null,
       customer_class: ctx.customer_class,
       date: new Date().toISOString().slice(0, 10),
       outlet_id: parsed.data.outlet_id,
@@ -764,6 +778,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     round_off: priced.totals.round_off,
     grand_total: priced.totals.grand_total,
     notes: parsed.data.notes ?? null,
+    order_copy_url: parsed.data.order_copy_url ?? null,
     idempotency_key: idemKey ?? null,
     created_by: user.id,
   };

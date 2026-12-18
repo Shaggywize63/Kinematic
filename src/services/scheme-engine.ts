@@ -18,6 +18,7 @@
  */
 
 import { supabaseAdmin } from '../lib/supabase';
+import { isUUID } from '../utils';
 import { computeLineTax } from './tax';
 import { PricedLine } from './order-pricer';
 
@@ -34,6 +35,15 @@ export interface AppliedScheme {
 
 export interface SchemeContext {
   org_id: string;
+  /**
+   * The client the order belongs to. A scheme row is `client_id`-scoped, but
+   * the engine only ever filtered on `org_id` — so one tenant's trade offer
+   * priced every other tenant's order in the same org. Passing this confines a
+   * client's scheme to that client; a row with `client_id` null stays org-wide,
+   * which is what the shared/seeded schemes rely on. Omitting it keeps the old
+   * unscoped behaviour, so a caller that does not know its client is unchanged.
+   */
+  client_id?: string | null;
   customer_class: string;
   date: string;       // YYYY-MM-DD
   outlet_id: string;
@@ -69,13 +79,19 @@ export async function applySchemes(
   const applied: AppliedScheme[] = [];
 
   // 1. Pull active schemes overlapping ctx.date.
-  const { data: schemes } = await supabaseAdmin
+  let schemeQuery = supabaseAdmin
     .from('schemes').select('*')
     .eq('org_id', ctx.org_id)
     .eq('is_active', true)
     .lte('valid_from', ctx.date)
-    .or(`valid_to.is.null,valid_to.gte.${ctx.date}`)
-    .order('priority', { ascending: true });
+    .or(`valid_to.is.null,valid_to.gte.${ctx.date}`);
+  // Two `.or()` calls are ANDed by PostgREST, so this narrows the window filter
+  // rather than widening it. The id is checked before interpolation — an
+  // unvalidated one would break out of the predicate.
+  if (isUUID(ctx.client_id)) {
+    schemeQuery = schemeQuery.or(`client_id.is.null,client_id.eq.${ctx.client_id}`);
+  }
+  const { data: schemes } = await schemeQuery.order('priority', { ascending: true });
 
   if (!schemes?.length) return { lines: out, applied, discount_total: 0, scheme_total: 0 };
 

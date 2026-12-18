@@ -35,10 +35,16 @@ describe('normalizeVoucher', () => {
   it('keeps every field the rep needs and types the numbers', () => {
     expect(normalizeVoucher(voucher())).toEqual({
       tally_master_id: '8801', tally_guid: 'v-1', voucher_no: 'S/1042', voucher_type: 'Sales',
-      party_name: 'Sharma Traders', voucher_date: '2026-11-14', amount: 11800, is_cancelled: false,
-      reference: 'PO-9', narration: 'Seed order',
+      party_name: 'Sharma Traders', voucher_date: '2026-11-14', amount: 11800, amount_signed: 11800,
+      is_cancelled: false, reference: 'PO-9', narration: 'Seed order',
       items: [{ name: 'TMT Bar 12mm', qty: '10 Kgs', rate: '1000.00/Kgs', amount: 10000 }],
     });
+  });
+
+  it('keeps Tally\'s sign alongside the magnitude, so a reversal can be told apart', () => {
+    const v = normalizeVoucher(voucher({ amount: -11800 }))!;
+    expect(v.amount).toBe(11800);
+    expect(v.amount_signed).toBe(-11800);
   });
 
   it('refuses a voucher with nothing to dedupe on, or with no party', () => {

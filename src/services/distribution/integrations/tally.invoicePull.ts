@@ -31,6 +31,8 @@ export interface PulledInvoice {
   party_name: string;
   voucher_date: string | null;
   amount: number;
+  /** The same figure with Tally's sign kept. A Journal's direction lives only here. */
+  amount_signed: number;
   is_cancelled: boolean;
   reference: string | null;
   narration: string | null;
@@ -48,6 +50,11 @@ const text = (v: unknown, n: number): string | null => {
 const money = (v: unknown): number => {
   const n = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, ''));
   return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) / 100 : 0;
+};
+/** Same parse, sign intact — what tells a Journal which way it went. */
+const signedMoney = (v: unknown): number => {
+  const n = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, ''));
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 };
 
 /**
@@ -70,6 +77,7 @@ export function normalizeVoucher(raw: RawVoucher): PulledInvoice | null {
     party_name: party,
     voucher_date: date && DAY.test(date) ? date : null,
     amount: money(raw.amount),
+    amount_signed: signedMoney(raw.amount),
     is_cancelled: raw.is_cancelled === true || String(raw.is_cancelled ?? '').toLowerCase() === 'yes',
     reference: text(raw.reference, 200),
     narration: text(raw.narration, 1000),
@@ -209,6 +217,7 @@ export async function upsertPulledInvoices(
       party_name: r.party_name,
       voucher_date: r.voucher_date,
       amount: r.amount,
+      amount_signed: r.amount_signed,
       is_cancelled: r.is_cancelled,
       reference: r.reference,
       narration: r.narration,

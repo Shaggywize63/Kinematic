@@ -24,16 +24,29 @@ export const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) 
 /** A payment in one of these states never reduced what the dealer owes. */
 const DEAD_PAYMENT = new Set(['bounced', 'cancelled', 'failed', 'reversed']);
 
-export type StatementLineType = 'opening' | 'invoice' | 'payment' | 'credit_note';
+export type StatementLineType =
+  | 'opening' | 'invoice' | 'payment' | 'credit_note' | 'debit_note' | 'journal' | 'order';
 
 /** One document, before it is folded into a running balance. */
 export type StatementDoc = {
   date: string;                 // YYYY-MM-DD
   type: StatementLineType;
-  ref: string;                  // invoice_no / payment_no / return_no
+  ref: string;                  // invoice_no / payment_no / return_no / order_no
   particulars: string;
   debit: number;                // raises what the dealer owes
   credit: number;               // reduces it
+  /**
+   * The Tally voucher this document is, where there is one. The client asks for the
+   * account history "same as Tally", and a dealer disputing a line quotes the voucher
+   * number, not ours.
+   */
+  voucher_no?: string | null;
+  /**
+   * A figure to SHOW that is deliberately not part of the balance — an order's value.
+   * An order is not money owed until it is billed, so it carries no debit or credit and
+   * cannot move the running balance; without this the row would read as blank.
+   */
+  memo_amount?: number;
 };
 
 export type StatementLine = StatementDoc & { balance: number };
@@ -71,7 +84,11 @@ export const asDay = (v: unknown): string => (v ? String(v).slice(0, 10) : '');
  * read the way a human expects (bill first, then the money against it), and finally by ref so
  * the order is stable across calls.
  */
-const TYPE_ORDER: Record<StatementLineType, number> = { opening: 0, invoice: 1, credit_note: 2, payment: 3 };
+const TYPE_ORDER: Record<StatementLineType, number> = {
+  opening: 0, invoice: 1, debit_note: 2, credit_note: 3, payment: 4, journal: 5,
+  // Orders sort last within a day: they are context for the money above them, not money.
+  order: 6,
+};
 
 export function foldStatement(
   docs: StatementDoc[],
@@ -147,14 +164,68 @@ const PAY_MODE_LABEL: Record<string, string> = {
   imps: 'IMPS', card: 'Card', bank_transfer: 'Bank transfer', credit_note: 'Credit note',
 };
 
+/**
+ * What a pulled Tally voucher IS, and which column it belongs in.
+ *
+ * Every voucher used to be posted as a sales invoice, because the connector only sent
+ * sales. The client now wants the whole ledger — "voucher, journal, debit and credit
+ * note" — and those do not all raise what a dealer owes: a Credit Note reduces it, a
+ * Receipt reduces it, a Debit Note raises it. Posting them all as invoices would have
+ * inflated every dealer's dues by the size of their own credit notes.
+ *
+ * Order matters: the specific patterns are tested before the general ones, so a type
+ * like "Sales Credit Note" is read as a credit note rather than as a sale.
+ */
+export type VoucherClass = { type: StatementLineType; side: 'debit' | 'credit'; label: string };
+
+const VOUCHER_CLASSES: Array<{ match: RegExp; cls: VoucherClass }> = [
+  { match: /credit\s*note/i, cls: { type: 'credit_note', side: 'credit', label: 'Credit note (Tally)' } },
+  { match: /debit\s*note/i,  cls: { type: 'debit_note',  side: 'debit',  label: 'Debit note (Tally)' } },
+  { match: /receipt/i,       cls: { type: 'payment',     side: 'credit', label: 'Receipt (Tally)' } },
+  // A Payment voucher against a DEBTOR is money going out to them — a refund — so it
+  // raises what they owe again. It is not a receipt with the sign flipped.
+  { match: /payment/i,       cls: { type: 'payment',     side: 'debit',  label: 'Payment to party (Tally)' } },
+  { match: /purchase/i,      cls: { type: 'journal',     side: 'credit', label: 'Purchase (Tally)' } },
+  { match: /journal/i,       cls: { type: 'journal',     side: 'debit',  label: 'Journal (Tally)' } },
+  { match: /sales|invoice/i, cls: { type: 'invoice',     side: 'debit',  label: 'Sales invoice (Tally)' } },
+];
+
+/**
+ * `signed` is Tally's own sign. A negative figure is a reversal of whatever the voucher
+ * type normally does, so it flips the side rather than producing a negative debit — a
+ * negative in a column is how a statement stops adding up.
+ *
+ * An unrecognised type keeps the previous behaviour (a debit, like a sales bill): the
+ * connector asks Tally for sales vouchers, so an unmatched type is a client's own
+ * renamed sales voucher far more often than it is anything else.
+ */
+export function classifyVoucher(voucherType: string | null | undefined, signed?: number | null): VoucherClass {
+  const t = String(voucherType ?? '').trim();
+  const hit = VOUCHER_CLASSES.find((c) => c.match.test(t));
+  const base: VoucherClass = hit
+    ? { ...hit.cls }
+    : { type: 'invoice', side: 'debit', label: t ? `${t} (Tally)` : 'Sales invoice (Tally)' };
+  if (typeof signed === 'number' && signed < 0) {
+    base.side = base.side === 'debit' ? 'credit' : 'debit';
+    base.label = `${base.label} — reversal`;
+  }
+  return base;
+}
+
 /** Turn the raw rows into documents. Exported so tests do not need a database. */
 export function docsFrom(opts: {
   opening?: { amount: number; as_on: string | null } | null;
   invoices?: { invoice_no?: string | null; issued_at?: string | null; grand_total?: unknown; status?: string | null }[];
   payments?: { payment_no?: string | null; received_at?: string | null; amount?: unknown; mode?: string | null; reference?: string | null; status?: string | null; bounced_at?: string | null }[];
   returns?: { return_no?: string | null; approved_at?: string | null; created_at?: string | null; total_value?: unknown; reason_code?: string | null; status?: string | null }[];
-  /** Bills raised in Tally itself and pulled through (item 8). See services/.../tally.invoicePull.ts. */
-  tallyInvoices?: { voucher_no?: string | null; voucher_date?: string | null; amount?: unknown; is_cancelled?: unknown; voucher_type?: string | null }[];
+  /** Vouchers raised in Tally itself and pulled through (item 8). See services/.../tally.invoicePull.ts. */
+  tallyInvoices?: { voucher_no?: string | null; voucher_date?: string | null; amount?: unknown; amount_signed?: unknown; is_cancelled?: unknown; voucher_type?: string | null; narration?: string | null }[];
+  /**
+   * Orders placed against this dealer. Shown as context, never as money: an order is
+   * not owed until it is billed, so these rows carry no debit or credit and the running
+   * balance steps straight past them.
+   */
+  orders?: { order_no?: string | null; placed_at?: string | null; created_at?: string | null; grand_total?: unknown; status?: string | null; tally_voucher_no?: string | null }[];
 }): StatementDoc[] {
   const docs: StatementDoc[] = [];
 
@@ -202,16 +273,35 @@ export function docsFrom(opts: {
   }
 
   for (const tv of opts.tallyInvoices || []) {
-    // A voucher cancelled in Tally is no longer a bill — it must drop out of the dues the
-    // same way a cancelled Kinematic invoice does.
+    // A voucher cancelled in Tally is no longer a document — it must drop out of the dues
+    // the same way a cancelled Kinematic invoice does.
     if (tv.is_cancelled === true || String(tv.is_cancelled ?? '').toLowerCase() === 'yes') continue;
+    const signed = tv.amount_signed === null || tv.amount_signed === undefined ? null : Number(tv.amount_signed);
+    const cls = classifyVoucher(tv.voucher_type, signed);
+    const amount = round2(Math.abs(Number(tv.amount) || 0));
     docs.push({
       date: asDay(tv.voucher_date),
-      type: 'invoice',
+      type: cls.type,
       ref: tv.voucher_no || '—',
-      particulars: 'Sales invoice (Tally)',
-      debit: round2(Number(tv.amount) || 0),
+      voucher_no: tv.voucher_no ?? null,
+      // The narration is the only thing that says what a Journal was FOR, so it rides
+      // along when Tally sent one.
+      particulars: [cls.label, tv.narration ? `— ${String(tv.narration).slice(0, 120)}` : ''].filter(Boolean).join(' '),
+      debit: cls.side === 'debit' ? amount : 0,
+      credit: cls.side === 'credit' ? amount : 0,
+    });
+  }
+
+  for (const o of opts.orders || []) {
+    docs.push({
+      date: asDay(o.placed_at || o.created_at),
+      type: 'order',
+      ref: o.order_no || '—',
+      voucher_no: o.tally_voucher_no ?? null,
+      particulars: `Order${o.status ? ` (${o.status})` : ''}`,
+      debit: 0,
       credit: 0,
+      memo_amount: round2(Number(o.grand_total) || 0),
     });
   }
 
@@ -230,7 +320,15 @@ export function docsFrom(opts: {
   return docs;
 }
 
-export type BuildOpts = { from?: string | null; to?: string | null; clientId?: string | null };
+export type BuildOpts = {
+  from?: string | null; to?: string | null; clientId?: string | null;
+  /**
+   * Add the dealer's orders as memo rows. Off by default so the statement a dealer is
+   * SENT — and its PDF and Excel — stay exactly the money document they were. The
+   * account-history view in the dashboard turns it on.
+   */
+  includeOrders?: boolean;
+};
 
 /**
  * Load one dealer's documents and build the statement. Returns null when the dealer does not
@@ -261,11 +359,20 @@ export async function buildStatement(orgId: string, distributorId: string, opts:
       .eq('org_id', orgId).eq('distributor_id', distributorId).limit(10_000),
   ]);
 
-  // Bills raised in Tally (item 8). A tenant whose database has not run the migration has
-  // no such table: the error is swallowed and the statement is exactly what it was before.
+  // Vouchers raised in Tally (item 8). A tenant whose database has not run the migration
+  // has no such table: the error is swallowed and the statement is exactly what it was
+  // before. `amount_signed` is selected separately for the same reason — a database that
+  // has the table but not yet the column must not fail the whole statement.
   const { data: tallyInvoices } = await supabaseAdmin.from('tally_invoices')
-    .select('voucher_no, voucher_date, amount, is_cancelled, voucher_type')
+    .select('voucher_no, voucher_date, amount, amount_signed, is_cancelled, voucher_type, narration')
     .eq('org_id', orgId).eq('distributor_id', distributorId).limit(10_000);
+
+  // Orders are context, not money, so they are fetched only when asked for.
+  const { data: orders } = opts.includeOrders
+    ? await supabaseAdmin.from('orders')
+        .select('order_no, placed_at, created_at, grand_total, status, tally_voucher_no')
+        .eq('org_id', orgId).eq('distributor_id', distributorId).limit(10_000)
+    : { data: null };
 
   const d = dist as Record<string, any>;  // eslint-disable-line @typescript-eslint/no-explicit-any
   const docs = docsFrom({
@@ -274,6 +381,7 @@ export async function buildStatement(orgId: string, distributorId: string, opts:
     payments: (payments as any[]) || [],    // eslint-disable-line @typescript-eslint/no-explicit-any
     returns: (returns as any[]) || [],      // eslint-disable-line @typescript-eslint/no-explicit-any
     tallyInvoices: (tallyInvoices as any[]) || [],   // eslint-disable-line @typescript-eslint/no-explicit-any
+    orders: (orders as any[]) || [],                // eslint-disable-line @typescript-eslint/no-explicit-any
   });
 
   const folded = foldStatement(docs, from, to);

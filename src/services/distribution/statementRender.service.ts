@@ -15,6 +15,7 @@ const dmy = (iso?: string | null): string => (iso ? String(iso).slice(0, 10).spl
 
 const TYPE_LABEL: Record<StatementLine['type'], string> = {
   opening: 'Opening', invoice: 'Invoice', payment: 'Receipt', credit_note: 'Credit note',
+  debit_note: 'Debit note', journal: 'Journal', order: 'Order',
 };
 
 export function statementTitle(st: Statement): string {

@@ -2,8 +2,9 @@ import { Response } from 'express';
 import { z } from 'zod';
 import { supabaseAdmin } from '../../lib/supabase';
 import { AuthRequest } from '../../types';
-import { asyncHandler, ok, created, badRequest, notFound, conflict, isDemo } from '../../utils';
+import { asyncHandler, ok, created, badRequest, notFound, conflict, isDemo, isUUID } from '../../utils';
 import { audit } from '../../utils/audit';
+import { isOurUploadUrl } from '../../utils/upload-signer';
 import { applySchemes } from '../../services/scheme-engine';
 import { priceCart, CartLineInput } from '../../services/order-pricer';
 import { getDemoSchemes } from '../../utils/demoDistribution';
@@ -22,7 +23,27 @@ const schemeSchema = z.object({
   stackable: z.boolean().default(false),
   valid_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   valid_to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  // The offer artwork. Clients circulate schemes as a card, not as prose, so
+  // the picture travels with the scheme and is shown next to the derived
+  // sentence rather than instead of it.
+  image_url: z.string().url().max(1000).nullish(),
 });
+
+const imageSchema = z.object({ image_url: z.string().url().max(1000).nullable() });
+
+/**
+ * Confine a scheme query to what this caller's client may see.
+ *
+ * A scheme row carries `client_id`, but every read here filtered on `org_id`
+ * alone — so in an org that serves several clients (Kinematic does), one
+ * tenant's trade offers were listed, and priced, for all of them. A row with a
+ * null `client_id` stays org-wide on purpose: that is what the shared seeded
+ * schemes are. A caller with no client of their own (a platform admin) still
+ * sees everything, which is what the Users directory does too.
+ */
+function scopeSchemes<T extends { or: (f: string) => T }>(q: T, clientId: string | null | undefined): T {
+  return isUUID(clientId) ? q.or(`client_id.is.null,client_id.eq.${clientId}`) : q;
+}
 
 /**
  * Resolve the names of every SKU a batch of schemes mentions, in ONE query.
@@ -61,8 +82,9 @@ const STATUSES: SchemeStatus[] = ['live', 'scheduled', 'expired', 'retired'];
 export const list = asyncHandler(async (req: AuthRequest, res: Response) => {
   const user = req.user!;
   if (isDemo(user)) return ok(res, getDemoSchemes());
-  const { data, error } = await supabaseAdmin.from('schemes')
-    .select('*').eq('org_id', user.org_id).order('priority', { ascending: true });
+  const { data, error } = await scopeSchemes(
+    supabaseAdmin.from('schemes').select('*').eq('org_id', user.org_id), user.client_id,
+  ).order('priority', { ascending: true });
   if (error) return badRequest(res, error.message);
 
   const on = typeof req.query.on === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.on)
@@ -115,9 +137,10 @@ export const active = asyncHandler(async (req: AuthRequest, res: Response) => {
     customerClass = ext?.customer_class || null;
   }
 
-  const { data, error } = await supabaseAdmin.from('schemes')
-    .select('*').eq('org_id', user.org_id).eq('is_active', true)
-    .order('priority', { ascending: true });
+  const { data, error } = await scopeSchemes(
+    supabaseAdmin.from('schemes').select('*').eq('org_id', user.org_id).eq('is_active', true),
+    user.client_id,
+  ).order('priority', { ascending: true });
   if (error) return badRequest(res, error.message);
 
   // The window is filtered here rather than in the query: `valid_to` is
@@ -238,6 +261,42 @@ export const extend = asyncHandler(async (req: AuthRequest, res: Response) => {
   ok(res, decorateScheme(data as SchemeRow, name), to ? `Running until ${to}` : 'Now open-ended');
 });
 
+/**
+ * POST /distribution/schemes/:id/image — set or clear the offer artwork.
+ *
+ * Changing the picture in place, rather than through Edit, for the same reason
+ * `extend` exists: Edit saves a NEW version and retires the current one, so
+ * attaching a photo to a running scheme would renumber it and re-key every
+ * slab. The artwork is presentation, not a pricing rule — no priced order
+ * re-reads it — so there is nothing for a version to protect here.
+ *
+ * The URL must have come out of our own signed-upload flow. Without that check
+ * this is a stored-content hole: anyone who can reach the endpoint could point
+ * a scheme every rep in the org sees at an arbitrary host.
+ */
+export const setImage = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  if (isDemo(user)) return ok(res, { id: req.params.id, ...req.body });
+  const parsed = imageSchema.safeParse(req.body);
+  if (!parsed.success) return badRequest(res, 'Validation failed', parsed.error.errors);
+  const url = parsed.data.image_url;
+  if (url && !isOurUploadUrl(url, user.org_id, 'scheme')) {
+    return badRequest(res, 'That image was not uploaded through this app. Upload it again from the scheme editor.');
+  }
+
+  const { data: before } = await supabaseAdmin.from('schemes').select('*')
+    .eq('id', req.params.id).eq('org_id', user.org_id).maybeSingle();
+  if (!before) return notFound(res, 'Scheme not found');
+
+  const { data, error } = await supabaseAdmin.from('schemes')
+    .update({ image_url: url, updated_at: new Date().toISOString() })
+    .eq('id', req.params.id).eq('org_id', user.org_id).select().single();
+  if (error) return badRequest(res, error.message);
+  await audit(req, 'scheme.set_image', 'schemes', data.id, before, data);
+  const name = await skuNamer(user.org_id, [data as SchemeRow]);
+  ok(res, decorateScheme(data as SchemeRow, name), url ? 'Offer photo updated' : 'Offer photo removed');
+});
+
 // POST /api/v1/distribution/schemes/preview — dry-run a cart to see schemes applied.
 const previewSchema = z.object({
   outlet_id: z.string().uuid(),
@@ -260,7 +319,8 @@ export const preview = asyncHandler(async (req: AuthRequest, res: Response) => {
     org_id: user.org_id, customer_class: cc!, distributor_state_code: null, place_of_supply: null,
   });
   const schemeOut = await applySchemes(priced.lines, {
-    org_id: user.org_id, customer_class: cc!, date: new Date().toISOString().slice(0, 10),
+    org_id: user.org_id, client_id: user.client_id ?? null,
+    customer_class: cc!, date: new Date().toISOString().slice(0, 10),
     outlet_id: parsed.data.outlet_id, intra_state: priced.intra_state, brand_ids: [],
   });
   ok(res, { lines: schemeOut.lines, applied_schemes: schemeOut.applied, scheme_total: schemeOut.scheme_total });
