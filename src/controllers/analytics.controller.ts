@@ -3,7 +3,7 @@ import { supabaseAdmin } from '../lib/supabase';
 import { AuthRequest } from '../types';
 import { ok, badRequest, todayDate, dbToday, toIST, isoDate, isUUID, scopeOwnOrg, formatAppDate, parseAppDate, getISTSearchRange } from '../utils';
 import { asyncHandler } from '../utils/asyncHandler';
-import { fieldForceScopeIds } from '../services/supervisor-scope.service';
+import { fieldForceScopeIds, trailingScopeIds } from '../services/supervisor-scope.service';
 import { rulesForClients, lateFields } from '../services/attendanceRules.store';
 import { annotateTransportLabels } from '../services/transportMode.store';
 import { resolveLivePosition } from '../lib/livePosition';
@@ -596,7 +596,7 @@ export const getLiveLocations = asyncHandler<AuthRequest>(async (req, res) => {
   // Supervisor-hierarchy scoping (opt-in per client): a team manager sees only
   // the field reps in their supervisor subtree. null = no restriction (every
   // other tenant, the master, and data_scope='all').
-  const scopeIds = await fieldForceScopeIds(req as AuthRequest);
+  const scopeIds = await trailingScopeIds(req as AuthRequest);
   if (scopeIds) {
     const allow = new Set(scopeIds);
     execs = execs.filter((u: any) => allow.has(u.id));
