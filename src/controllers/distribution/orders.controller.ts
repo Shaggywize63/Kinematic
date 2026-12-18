@@ -15,6 +15,7 @@ import { summariseTotals } from '../../services/tax';
 import { getDemoOrder, getDemoOrderList } from '../../utils/demoDistribution';
 import { notify } from '../../services/notify';
 import { sendReportCsv, csvDateOnly, type ReportColumn } from '../../utils/reportCsv';
+import { withSlipColumns, packColumns, ratePerKg, quantityInKg } from '../../utils/packSize';
 
 // Roles allowed to place an order on behalf of a field user (admin/dashboard
 // order entry). A field_executive always books in their own name, whatever the
@@ -281,7 +282,15 @@ export const get = asyncHandler(async (req: AuthRequest, res: Response) => {
   // order detail with "Could not find a relationship ...". Same shape as the embed (null when absent).
   const sellers = await fetchRelated('distributors', [(data as { distributor_id?: unknown }).distributor_id],
     'name, gstin, address, state_code, place_of_supply');
-  ok(res, { ...data, distributor: sellers.get(String((data as { distributor_id?: unknown }).distributor_id)) ?? null });
+  // The order slip is written in kilograms (VARIETY / PKG / QTY / RATE per kg),
+  // so every line carries its derived pack columns. Derived on read from the
+  // `sku_name` the line snapshotted, which is why an order keeps the pack size
+  // it was taken at even after Tally renames the item.
+  ok(res, {
+    ...data,
+    order_items: withSlipColumns((data as { order_items?: any[] }).order_items),
+    distributor: sellers.get(String((data as { distributor_id?: unknown }).distributor_id)) ?? null,
+  });
 });
 
 // ── Approve ─────────────────────────────────────────────────────────────────
@@ -443,7 +452,7 @@ export const preview = asyncHandler(async (req: AuthRequest, res: Response) => {
     });
     const totals = summariseTotals(schemeOut.lines, { roundOff: true });
     const credit = computeCredit(ctx.credit, totals.grand_total);
-    ok(res, { ...result, lines: schemeOut.lines, applied_schemes: schemeOut.applied, totals, scheme_total: schemeOut.scheme_total, credit });
+    ok(res, { ...result, lines: withSlipColumns(schemeOut.lines), applied_schemes: schemeOut.applied, totals, scheme_total: schemeOut.scheme_total, credit });
   } catch (e: any) {
     if (e instanceof PricerError) return conflict(res, `${e.code}: ${e.message}`);
     throw e;
@@ -487,6 +496,11 @@ async function buildCatalogueItems(priceItems: any[]) {
     .map((pi: any) => {
       const e: any = extMap.get(pi.sku_id);
       const s: any = skuMap.get(pi.sku_id);
+      // PKG, and what one kilogram of it costs at the listed price — the rep is
+      // picking from a slip whose RATE column is per kg while the pack on the
+      // shelf is 10 g, and doing that division in their head is the mistake the
+      // handwritten slips kept making.
+      const pack = packColumns(s?.name);
       return {
         sku_id: pi.sku_id,
         sku_name: s?.name || null,
@@ -494,6 +508,8 @@ async function buildCatalogueItems(priceItems: any[]) {
         category: s?.category || null,
         uom: e?.uom || s?.unit || 'PCS',
         pack_size: e?.pack_size || 1,
+        ...pack,
+        rate_per_kg: ratePerKg(Number(pi.base_price), quantityInKg(1, pack.pack_grams)),
         mrp: Number(e?.mrp || s?.price || 0),
         base_price: Number(pi.base_price),
         min_qty: pi.min_qty ?? null,
@@ -866,5 +882,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
 
   const { data: full } = await supabaseAdmin.from('orders')
     .select('*, order_items(*)').eq('id', order.id).single();
-  created(res, full, autoApprove ? 'Order placed & approved' : 'Order placed');
+  created(res,
+    full ? { ...full, order_items: withSlipColumns((full as { order_items?: any[] }).order_items) } : full,
+    autoApprove ? 'Order placed & approved' : 'Order placed');
 });
