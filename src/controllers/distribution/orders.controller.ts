@@ -10,10 +10,12 @@ import { audit } from '../../utils/audit';
 import * as incentives from '../../services/distribution/incentive.service';
 import { priceCart, haversineMeters, PricerError, CartLineInput } from '../../services/order-pricer';
 import { applySchemes, SCHEME_ENGINE_VERSION } from '../../services/scheme-engine';
+import { isOurUploadUrl } from '../../utils/upload-signer';
 import { summariseTotals } from '../../services/tax';
 import { getDemoOrder, getDemoOrderList } from '../../utils/demoDistribution';
 import { notify } from '../../services/notify';
 import { sendReportCsv, csvDateOnly, type ReportColumn } from '../../utils/reportCsv';
+import { withSlipColumns, packColumns, ratePerKg, quantityInKg } from '../../utils/packSize';
 
 // Roles allowed to place an order on behalf of a field user (admin/dashboard
 // order entry). A field_executive always books in their own name, whatever the
@@ -164,6 +166,10 @@ const orderInputSchema = z.object({
   dealer_name: z.string().trim().max(200).optional(),
   gps: z.object({ lat: z.number(), lng: z.number() }).optional(),
   notes: z.string().max(500).optional(),
+  // Photo of the paper order slip the rep is keying in from. Validated against
+  // the signed-upload flow below — an unchecked URL here would let a caller
+  // hang arbitrary content off an order every approver opens.
+  order_copy_url: z.string().url().max(1000).optional(),
   client_total: z.number().optional(),
 }).refine((d) => Boolean(d.outlet_id || d.distributor_id || (d.dealer_name && d.dealer_name.trim())), {
   message: 'A dealer is required (outlet, distributor, or dealer name)',
@@ -276,7 +282,15 @@ export const get = asyncHandler(async (req: AuthRequest, res: Response) => {
   // order detail with "Could not find a relationship ...". Same shape as the embed (null when absent).
   const sellers = await fetchRelated('distributors', [(data as { distributor_id?: unknown }).distributor_id],
     'name, gstin, address, state_code, place_of_supply');
-  ok(res, { ...data, distributor: sellers.get(String((data as { distributor_id?: unknown }).distributor_id)) ?? null });
+  // The order slip is written in kilograms (VARIETY / PKG / QTY / RATE per kg),
+  // so every line carries its derived pack columns. Derived on read from the
+  // `sku_name` the line snapshotted, which is why an order keeps the pack size
+  // it was taken at even after Tally renames the item.
+  ok(res, {
+    ...data,
+    order_items: withSlipColumns((data as { order_items?: any[] }).order_items),
+    distributor: sellers.get(String((data as { distributor_id?: unknown }).distributor_id)) ?? null,
+  });
 });
 
 // ── Approve ─────────────────────────────────────────────────────────────────
@@ -429,6 +443,7 @@ export const preview = asyncHandler(async (req: AuthRequest, res: Response) => {
     // Apply schemes (M3) then re-aggregate totals.
     const schemeOut = await applySchemes(result.lines, {
       org_id: user.org_id,
+      client_id: user.client_id ?? null,
       customer_class: ctx.customer_class,
       date: new Date().toISOString().slice(0, 10),
       outlet_id: parsed.data.outlet_id,
@@ -437,7 +452,7 @@ export const preview = asyncHandler(async (req: AuthRequest, res: Response) => {
     });
     const totals = summariseTotals(schemeOut.lines, { roundOff: true });
     const credit = computeCredit(ctx.credit, totals.grand_total);
-    ok(res, { ...result, lines: schemeOut.lines, applied_schemes: schemeOut.applied, totals, scheme_total: schemeOut.scheme_total, credit });
+    ok(res, { ...result, lines: withSlipColumns(schemeOut.lines), applied_schemes: schemeOut.applied, totals, scheme_total: schemeOut.scheme_total, credit });
   } catch (e: any) {
     if (e instanceof PricerError) return conflict(res, `${e.code}: ${e.message}`);
     throw e;
@@ -481,6 +496,11 @@ async function buildCatalogueItems(priceItems: any[]) {
     .map((pi: any) => {
       const e: any = extMap.get(pi.sku_id);
       const s: any = skuMap.get(pi.sku_id);
+      // PKG, and what one kilogram of it costs at the listed price — the rep is
+      // picking from a slip whose RATE column is per kg while the pack on the
+      // shelf is 10 g, and doing that division in their head is the mistake the
+      // handwritten slips kept making.
+      const pack = packColumns(s?.name);
       return {
         sku_id: pi.sku_id,
         sku_name: s?.name || null,
@@ -488,6 +508,8 @@ async function buildCatalogueItems(priceItems: any[]) {
         category: s?.category || null,
         uom: e?.uom || s?.unit || 'PCS',
         pack_size: e?.pack_size || 1,
+        ...pack,
+        rate_per_kg: ratePerKg(Number(pi.base_price), quantityInKg(1, pack.pack_grams)),
         mrp: Number(e?.mrp || s?.price || 0),
         base_price: Number(pi.base_price),
         min_qty: pi.min_qty ?? null,
@@ -585,6 +607,13 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     return created(res, order, 'Order placed (Demo)');
   }
 
+  // The order-copy photo must have come out of our own signed-upload flow.
+  // Anything else is a URL a caller chose, shown to every approver who opens
+  // the order.
+  if (parsed.data.order_copy_url && !isOurUploadUrl(parsed.data.order_copy_url, user.org_id, 'order_copy')) {
+    return badRequest(res, 'That order photo was not uploaded through this app. Take the photo again from the order screen.');
+  }
+
   // Custom-order feature gate (a typed dealer and/or ad-hoc custom line items).
   const wantsCustom = Boolean(parsed.data.dealer_name && parsed.data.dealer_name.trim())
     || (parsed.data.custom_items?.length ?? 0) > 0;
@@ -618,6 +647,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     });
     schemeOut = await applySchemes(priced.lines, {
       org_id: user.org_id,
+      client_id: user.client_id ?? null,
       customer_class: ctx.customer_class,
       date: new Date().toISOString().slice(0, 10),
       outlet_id: parsed.data.outlet_id,
@@ -764,6 +794,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
     round_off: priced.totals.round_off,
     grand_total: priced.totals.grand_total,
     notes: parsed.data.notes ?? null,
+    order_copy_url: parsed.data.order_copy_url ?? null,
     idempotency_key: idemKey ?? null,
     created_by: user.id,
   };
@@ -851,5 +882,7 @@ export const create = asyncHandler(async (req: AuthRequest, res: Response) => {
 
   const { data: full } = await supabaseAdmin.from('orders')
     .select('*, order_items(*)').eq('id', order.id).single();
-  created(res, full, autoApprove ? 'Order placed & approved' : 'Order placed');
+  created(res,
+    full ? { ...full, order_items: withSlipColumns((full as { order_items?: any[] }).order_items) } : full,
+    autoApprove ? 'Order placed & approved' : 'Order placed');
 });

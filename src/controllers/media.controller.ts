@@ -19,6 +19,9 @@ import { asyncHandler } from '../utils/asyncHandler';
  * endpoint from becoming a cross-tenant / cross-user IDOR.
  */
 
+/** The distribution bucket, matching `upload-signer`'s own fallback. */
+const DISTRIBUTION_BUCKET = process.env.DATA_API_STORAGE_BUCKET || 'distribution';
+
 // Buckets whose objects use the org/user path prefix and may be signed here.
 const SIGNABLE_BUCKETS = new Set<string>([
   process.env.BUCKET_SELFIES || 'kinematic-selfies',
@@ -27,6 +30,14 @@ const SIGNABLE_BUCKETS = new Set<string>([
   'form-responses',
   process.env.BUCKET_AVATARS || 'kinematic-avatars',
   process.env.BUCKET_MATERIALS || 'kinematic-materials',
+  // Distribution assets (offer artwork, order copies, cheques, PODs, returns,
+  // signatures, KYC). This bucket is private on every stack, yet
+  // `upload-signer` has always handed back a `/object/public/...` URL for it —
+  // which 400s with NoSuchBucket. Nothing rendered one until now, so nobody
+  // noticed. Signing them here is the fix; the bucket stays private, because a
+  // cheque photo and a KYC document must never be world-readable (that is what
+  // SECURITY_AUDIT_2026-07.md PR-1 flipped the other buckets private for).
+  DISTRIBUTION_BUCKET,
 ]);
 
 const SIGN_TTL_SECONDS = 300; // 5 minutes — enough to render, short enough to not leak.
@@ -109,10 +120,20 @@ async function signObject(
     return { error: 'Invalid object path' };
   }
 
-  // Tenant isolation via the object path prefix.
-  if (!path.startsWith(`${user.org_id}/`)) return { error: 'Not permitted for this object', forbidden: true };
+  // Tenant isolation via the object path prefix. Distribution objects are laid
+  // out `org/<org_id>/distribution/<kind>/<uuid>.<ext>` (see
+  // `buildUploadPath`), not `<org_id>/<user_id>/…`, so they are matched on
+  // their own prefix.
+  const isDistribution = bucket === DISTRIBUTION_BUCKET;
+  const orgPrefix = isDistribution ? `org/${user.org_id}/distribution/` : `${user.org_id}/`;
+  if (!path.startsWith(orgPrefix)) return { error: 'Not permitted for this object', forbidden: true };
   const isManager = MANAGER_ROLES.has(String(user.role || '').toLowerCase());
-  if (!isManager && !path.startsWith(`${user.org_id}/${user.id}/`)) {
+  // A distribution object carries no uploader segment to compare against, and a
+  // rep must be able to see the offer artwork and the order copy of orders they
+  // took, so these are authorized at org scope. That is not an open door: a
+  // caller still has to know the object's random uuid, which they only ever get
+  // from a row the ordinary route authorization already let them read.
+  if (!isDistribution && !isManager && !path.startsWith(`${user.org_id}/${user.id}/`)) {
     return { error: 'Not permitted for this object', forbidden: true };
   }
 

@@ -804,11 +804,17 @@ export const statement = asyncHandler(async (req: AuthRequest, res: Response) =>
   if (to && !DAY.test(to)) return badRequest(res, 'to must be YYYY-MM-DD');
   if (from && to && from > to) return badRequest(res, 'from must not be after to');
 
+  // `include_orders` turns the money statement into the full account history the client
+  // asked for: the same documents plus every order placed, as memo rows that carry no
+  // debit or credit. It is opt-in so the dealer's own PDF stays a money document — an
+  // order is not a bill and must not read like one on a statement a dealer is sent.
+  const includeOrders = String(req.query.include_orders || '') === 'true';
+
   // The demo tenant renders the same way a real one does — otherwise "Download PDF" on the
   // demo account hands back a JSON body with a .pdf name.
   const st = isDemo(user)
     ? demoStatement(req.params.id, from, to)
-    : await buildStatement(user.org_id, req.params.id, { from, to, clientId: user.client_id ?? null });
+    : await buildStatement(user.org_id, req.params.id, { from, to, clientId: user.client_id ?? null, includeOrders });
   if (!st) return notFound(res, 'Dealer not found');
 
   if (format === 'json') return ok(res, st);

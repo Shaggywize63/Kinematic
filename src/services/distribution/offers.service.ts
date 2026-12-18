@@ -36,6 +36,14 @@ export interface SchemeRow {
   valid_to: string | null;
   version: number;
   is_active: boolean;
+  /**
+   * The offer artwork, as a public URL from our own upload flow.
+   *
+   * Declared rather than left to the index signature because every read here
+   * is `select('*')` and `decorateScheme` spreads the row, so this is what the
+   * apps are promised: a scheme with no photo has it null, never absent.
+   */
+  image_url?: string | null;
   [k: string]: unknown;
 }
 
@@ -108,6 +116,12 @@ export function schemeSummary(s: Pick<SchemeRow, 'type' | 'rules'>, skuName: (id
   if (s.type === 'VALUE_DISCOUNT') {
     const cut = Number(r.flat_amount) > 0 ? inr(Number(r.flat_amount)) : `${r.percent}%`;
     return `Cart value ≥ ${inr(Number(r.min_value || 0))} → ${cut} off.`;
+  }
+  if (s.type === 'ANNOUNCEMENT') {
+    // No rule to describe — the office's own words, or nothing rather than a
+    // sentence we invented for it. The artwork carries the rest.
+    const note = typeof r.note === 'string' ? r.note.trim() : '';
+    return note || 'See the offer card.';
   }
   return '—';
 }

@@ -75,6 +75,7 @@ export async function placeDraftOrder(
   });
   const schemeOut = await applySchemes(priced.lines, {
     org_id: user.org_id,
+    client_id: user.client_id ?? null,
     customer_class: ctx.customer_class,
     date: new Date().toISOString().slice(0, 10),
     outlet_id,

@@ -11,6 +11,7 @@ import { needsApproval, parseNewOutlet, newOutletCode, approvalColumnsAvailable 
 import {
   loadOutletInvoiceBalances, loadLedgerBalance, openInvoices, resolveOutstandingBalance, round2,
 } from '../../services/distribution/collections.service';
+import { withSlipColumns } from '../../utils/packSize';
 
 // ── GET /api/v1/salesman/route/today ────────────────────────────────────────
 export const routeToday = asyncHandler(async (req: AuthRequest, res: Response) => {
@@ -126,7 +127,7 @@ export const cartSuggest = asyncHandler(async (req: AuthRequest, res: Response) 
 
   ok(res, {
     outlet: { id: outlet?.id, name: outlet?.name, current_balance: ext?.current_balance || 0, credit_limit: ext?.credit_limit || 0 },
-    last_orders: lastOrders || [],
+    last_orders: (lastOrders || []).map((o: any) => ({ ...o, order_items: withSlipColumns(o.order_items) })),
     recommendations,
   });
 });
@@ -150,7 +151,9 @@ export const myOrders = asyncHandler(async (req: AuthRequest, res: Response) => 
   if (status) q = q.eq('status', status);
   const { data, error } = await q;
   if (error) return badRequest(res, error.message);
-  ok(res, data);
+  // Same slip columns the admin order detail serves, so the rep's own list can
+  // draw PKG / QTY (kg) / RATE per kg without a second parser on the phone.
+  ok(res, (data || []).map((o: any) => ({ ...o, order_items: withSlipColumns(o.order_items) })));
 });
 
 // ── GET /api/v1/salesman/outlets?search=&limit=50 ───────────────────────────

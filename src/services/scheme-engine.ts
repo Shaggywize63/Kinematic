@@ -18,6 +18,7 @@
  */
 
 import { supabaseAdmin } from '../lib/supabase';
+import { isUUID } from '../utils';
 import { computeLineTax } from './tax';
 import { PricedLine } from './order-pricer';
 
@@ -27,6 +28,12 @@ export interface AppliedScheme {
   scheme_id: string;
   scheme_version: number;
   scheme_code: string;
+  /**
+   * The scheme's own name. The code ("FGO-25") is what the office files it
+   * under; the name ("Bhendi Salar 600 free goods") is what a rep can read back
+   * to a dealer at the counter, so the checkout screens quote this.
+   */
+  scheme_name: string;
   scheme_type: string;
   inputs: unknown;
   outputs: unknown;
@@ -34,6 +41,15 @@ export interface AppliedScheme {
 
 export interface SchemeContext {
   org_id: string;
+  /**
+   * The client the order belongs to. A scheme row is `client_id`-scoped, but
+   * the engine only ever filtered on `org_id` — so one tenant's trade offer
+   * priced every other tenant's order in the same org. Passing this confines a
+   * client's scheme to that client; a row with `client_id` null stays org-wide,
+   * which is what the shared/seeded schemes rely on. Omitting it keeps the old
+   * unscoped behaviour, so a caller that does not know its client is unchanged.
+   */
+  client_id?: string | null;
   customer_class: string;
   date: string;       // YYYY-MM-DD
   outlet_id: string;
@@ -69,13 +85,19 @@ export async function applySchemes(
   const applied: AppliedScheme[] = [];
 
   // 1. Pull active schemes overlapping ctx.date.
-  const { data: schemes } = await supabaseAdmin
+  let schemeQuery = supabaseAdmin
     .from('schemes').select('*')
     .eq('org_id', ctx.org_id)
     .eq('is_active', true)
     .lte('valid_from', ctx.date)
-    .or(`valid_to.is.null,valid_to.gte.${ctx.date}`)
-    .order('priority', { ascending: true });
+    .or(`valid_to.is.null,valid_to.gte.${ctx.date}`);
+  // Two `.or()` calls are ANDed by PostgREST, so this narrows the window filter
+  // rather than widening it. The id is checked before interpolation — an
+  // unvalidated one would break out of the predicate.
+  if (isUUID(ctx.client_id)) {
+    schemeQuery = schemeQuery.or(`client_id.is.null,client_id.eq.${ctx.client_id}`);
+  }
+  const { data: schemes } = await schemeQuery.order('priority', { ascending: true });
 
   if (!schemes?.length) return { lines: out, applied, discount_total: 0, scheme_total: 0 };
 
@@ -174,6 +196,11 @@ export async function applySchemes(
         appliedHere = { type: 'VALUE_DISCOUNT', cut, basis: pct > 0 ? `${pct}%` : `flat` };
         break;
       }
+      case 'ANNOUNCEMENT':
+        // An offer card with no rule — a launch, a price change, "stock
+        // available". It is listed for the rep and must never touch a price,
+        // so it leaves `appliedHere` null and is not logged against the order.
+        break;
     }
 
     if (appliedHere) {
@@ -181,6 +208,7 @@ export async function applySchemes(
         scheme_id: s.id,
         scheme_version: s.version,
         scheme_code: s.code,
+        scheme_name: s.name,
         scheme_type: s.type,
         inputs: { line_count: inputLines.length, customer_class: ctx.customer_class, date: ctx.date },
         outputs: appliedHere,
