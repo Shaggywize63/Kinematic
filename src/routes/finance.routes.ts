@@ -17,7 +17,6 @@
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
-import type { Archiver } from 'archiver';
 import { z } from 'zod';
 import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils';
@@ -244,10 +243,12 @@ router.get('/invoices/export.zip', asyncHandler(async (req: Request, res: Respon
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="invoices.zip"');
   res.setHeader('Cache-Control', 'private, no-store');
-  // archiver's CJS export is a callable factory; its @types default export isn't reliably callable, so require it.
+  // archiver v8 ships an ESM entry and exports classes (no callable factory). Require it
+  // lazily (Node's require-ESM interop) so Jest's CJS loader never parses it at module load,
+  // then build the zip via `new ZipArchive`.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const createArchive = require('archiver') as (format: string, options?: { zlib?: { level?: number } }) => Archiver;
-  const archive = createArchive('zip', { zlib: { level: 9 } });
+  const { ZipArchive } = require('archiver') as typeof import('archiver');
+  const archive = new ZipArchive({ zlib: { level: 9 } });
   archive.on('warning', () => undefined);
   archive.on('error', (e) => { res.destroy(e); });
   archive.pipe(res);
