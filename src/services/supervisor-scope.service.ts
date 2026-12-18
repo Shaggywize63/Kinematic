@@ -1,6 +1,8 @@
 import { supabaseAdmin } from '../lib/supabase';
 import { AuthRequest } from '../types';
 import { logger } from '../lib/logger';
+import { clientHasFlag } from '../lib/clientFlags';
+import { getClientId } from '../lib/tenancy';
 
 /**
  * Supervisor-hierarchy visibility scoping for FIELD-FORCE surfaces (Live
@@ -68,6 +70,44 @@ export async function supervisorSubtreeIds(orgId: string, rootUserId: string): P
  * array when scoped: [self] for 'own', self + supervisor descendants for 'team'.
  * Fails safe to [self] rather than widening.
  */
+/**
+ * Per client: the TRAILING surfaces show everyone in the client, not just the
+ * caller's supervisor subtree — `clients.settings.trailing_visible_to_all`.
+ *
+ * Supervisor scoping answers "whose records do you own". Trailing answers
+ * "where is the team right now", and a tenant can reasonably want the second
+ * open while the first stays narrow: at KOF a Senior Marketing Officer carries
+ * data_scope='team' but has no reports at all, so the subtree is just them and
+ * their map shows one dot — themselves — while an admin sees all 21. Rather
+ * than widen every surface (form submissions, route plans, the user list,
+ * performance analytics all read `fieldForceScopeIds` too), this opens the
+ * where-is-everyone family alone.
+ *
+ * Keyed off the EFFECTIVE client (`getClientId`), not `user.client_id`, so a
+ * platform viewer looking at an opted-in tenant through the dashboard's client
+ * picker sees what that tenant's own logins see — the same bug already fixed
+ * for `live_tracking_includes_managers`.
+ *
+ * Off by default, so every other tenant keeps supervisor scoping untouched.
+ */
+export async function trailingVisibleToAll(req: AuthRequest): Promise<boolean> {
+  return clientHasFlag(getClientId(req as never), 'trailing_visible_to_all');
+}
+
+/**
+ * `fieldForceScopeIds` for the trailing surfaces — the live map, the team
+ * attendance list, the travel / daily report, and opening one person's day
+ * (which goes through the same scope via `findVisibleUser`, so the list and
+ * the per-person view can never disagree).
+ *
+ * Returns null ("no restriction") when the client opted into open trailing;
+ * otherwise defers to `fieldForceScopeIds` unchanged.
+ */
+export async function trailingScopeIds(req: AuthRequest): Promise<string[] | null> {
+  if (await trailingVisibleToAll(req)) return null;
+  return fieldForceScopeIds(req);
+}
+
 export async function fieldForceScopeIds(req: AuthRequest): Promise<string[] | null> {
   const u = req.user;
   if (!u?.id) return [];

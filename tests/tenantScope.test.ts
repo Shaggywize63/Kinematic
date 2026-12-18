@@ -16,7 +16,12 @@ jest.mock('../src/lib/projects', () => ({
   ...jest.requireActual('../src/lib/projects'),
   currentProjectKey: jest.fn(() => 'kinematic'),
 }));
-jest.mock('../src/services/supervisor-scope.service', () => ({ fieldForceScopeIds: jest.fn().mockResolvedValue(null) }));
+jest.mock('../src/services/supervisor-scope.service', () => ({
+  fieldForceScopeIds: jest.fn().mockResolvedValue(null),
+  // The attendance/travel family reads the trailing-specific resolver; unrestricted here so
+  // these cases pin down tenant scoping alone.
+  trailingScopeIds: jest.fn().mockResolvedValue(null),
+}));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { __mock } = require('../src/lib/supabase') as { __mock: ReturnType<typeof createSupabaseMock> };

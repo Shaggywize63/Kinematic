@@ -39,7 +39,12 @@ jest.mock('../src/lib/clientFlags', () => ({
   }),
   getClientSettings: jest.fn(async () => ({})),
 }));
-jest.mock('../src/services/supervisor-scope.service', () => ({ fieldForceScopeIds: jest.fn(async () => null) }));
+jest.mock('../src/services/supervisor-scope.service', () => ({
+  fieldForceScopeIds: jest.fn(async () => null),
+  // getLiveLocations reads the trailing-specific resolver; unrestricted here so these
+  // cases pin down the tier rules alone, not the supervisor subtree.
+  trailingScopeIds: jest.fn(async () => null),
+}));
 jest.mock('../src/services/attendanceRules.store', () => ({
   rulesForClients: jest.fn(async () => ({})),
   lateFields: jest.fn(() => ({})),

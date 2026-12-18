@@ -10,7 +10,7 @@ import { shapeAttendanceHistory } from '../lib/attendanceHistory';
 import { logger } from '../lib/logger';
 import { getTravelRemarks } from '../services/travelRemark.service';
 import { odometerForReport, odometerForUsers } from '../services/expenses/odometerTrip.service';
-import { fieldForceScopeIds } from '../services/supervisor-scope.service';
+import { trailingScopeIds } from '../services/supervisor-scope.service';
 import { SUPERVISOR_OR_ABOVE_ROLES } from '../middleware/auth';
 import {
   decideCapturedAt, validateSummaryRange, buildAttendanceSummary, resolveAttendanceRules, istDateOf, isValidYmd,
@@ -695,7 +695,7 @@ async function resolveTeamAttendanceScope(req: AuthRequest): Promise<TeamAttenda
   // use (see lib/tenantScope). Only the Tata platform operators keep the aggregated "All clients" view; an admin,
   // a client-role user or a name containing "sagar" no longer does.
   const s = await resolveTenantScope(req, client_id);
-  const scopeIds = await fieldForceScopeIds(req);
+  const scopeIds = await trailingScopeIds(req);
   return {
     isGlobal: s.isGlobal, isClientBound: s.isClientBound, pickedClientId: s.pickedClientId,
     scopeOrgId: (s.scopeOrgId ?? user.org_id) as string, scopeIds,
