@@ -17,6 +17,7 @@
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
+import type { Archiver } from 'archiver';
 import { z } from 'zod';
 import { asyncHandler } from '../utils/asyncHandler';
 import { AppError } from '../utils';
@@ -227,6 +228,40 @@ function mountDocuments(path: 'invoices' | 'quotes', type: docs.DocType) {
 router.get('/invoices/upcoming', asyncHandler(async (req: Request, res: Response) => {
   const r = await docs.upcomingInvoices(scopeOf(req), req.query);
   res.json({ success: true, data: r.rows, totals: { ...r.totals, horizon_days: r.horizon_days } });
+}));
+// Bulk export of the filtered invoice list (same filters as the list: status / customer_id / from / to / q).
+// Registered before mountDocuments so `/invoices/export.*` is not captured by `/invoices/:id`.
+router.get('/invoices/export.csv', asyncHandler(async (req: Request, res: Response) => {
+  const rows = await docs.collectForExport(scopeOf(req), 'invoice', req.query);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="invoices.csv"');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(docs.documentsToCsv(rows));
+}));
+router.get('/invoices/export.zip', asyncHandler(async (req: Request, res: Response) => {
+  const s = scopeOf(req);
+  const rows = await docs.collectForExport(s, 'invoice', req.query, 300); // cap: rendering PDFs is heavy
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="invoices.zip"');
+  res.setHeader('Cache-Control', 'private, no-store');
+  // archiver's CJS export is a callable factory; its @types default export isn't reliably callable, so require it.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const createArchive = require('archiver') as (format: string, options?: { zlib?: { level?: number } }) => Archiver;
+  const archive = createArchive('zip', { zlib: { level: 9 } });
+  archive.on('warning', () => undefined);
+  archive.on('error', (e) => { res.destroy(e); });
+  archive.pipe(res);
+  const seen = new Map<string, number>();
+  for (const d of rows) {
+    try {
+      const { number, pdf } = await docs.documentPdf(s, 'invoice', d.id as string);
+      let name = `${String(number).replace(/[^\w.-]/g, '_')}.pdf`;
+      const n = (seen.get(name) ?? 0) + 1; seen.set(name, n);
+      if (n > 1) name = name.replace(/\.pdf$/, `_${n}.pdf`); // guard against a duplicate number
+      archive.append(pdf, { name });
+    } catch { /* skip an invoice that fails to render rather than abort the whole archive */ }
+  }
+  await archive.finalize();
 }));
 mountDocuments('invoices', 'invoice');
 mountDocuments('quotes', 'quote');
