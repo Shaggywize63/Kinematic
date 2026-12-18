@@ -378,6 +378,44 @@ export async function listDocuments(s: FinanceScope, docType: DocType, query: Re
  * are flagged and float to the top. `amount` is the last invoice's grand total — the
  * expected size of the next one — with its GST broken out.
  */
+// ── Bulk export (list filters: status / customer_id / from / to / q) ──────────
+const EXPORT_SELECT = 'id,number,reference_number,issue_date,due_date,status,customer_snapshot,taxable_value,tax_total,total,amount_paid,balance';
+
+/** All documents matching the current list filters (every page, up to `cap`), oldest first. */
+export async function collectForExport(s: FinanceScope, docType: DocType, query: Record<string, unknown>, cap = 10000) {
+  const rows: Array<Record<string, unknown>> = [];
+  for (let start = 0; start < cap; start += 1000) {
+    const { data, error } = await filteredDocuments(s, docType, query, EXPORT_SELECT)
+      .order('issue_date', { ascending: true }).order('number', { ascending: true }).range(start, start + 999);
+    if (error) throw fail(error);
+    const batch = (data ?? []) as unknown as Array<Record<string, unknown>>;
+    rows.push(...batch);
+    if (batch.length < 1000) break;
+  }
+  return rows.slice(0, cap);
+}
+
+const csvCell = (v: unknown) => {
+  let t = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+(\.\d+)?$/.test(t)) t = `'${t}`; // neutralise spreadsheet formulas
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+
+/** CSV of the filtered documents, same columns as the on-screen list plus the GST/taxable split. */
+export function documentsToCsv(rows: Array<Record<string, unknown>>): string {
+  const header = ['Date', 'Number', 'Reference', 'Customer', 'Status', 'Due date', 'Taxable value', 'GST', 'Total', 'Paid', 'Balance'];
+  const lines = [header.join(',')];
+  for (const d of rows) {
+    const cust = (d.customer_snapshot as { name?: string } | null)?.name ?? '';
+    const cells = [
+      d.issue_date, d.number, d.reference_number ?? '', cust, displayStatus(d as Parameters<typeof displayStatus>[0]),
+      d.due_date ?? '', d.taxable_value, d.tax_total, d.total, d.amount_paid, d.balance,
+    ];
+    lines.push(cells.map(csvCell).join(','));
+  }
+  return lines.join('\n');
+}
+
 export async function upcomingInvoices(s: FinanceScope, query: Record<string, unknown>) {
   const horizon = Math.min(Math.max(Math.floor(Number(query.days)) || 30, 1), 365);
   const t = today();
