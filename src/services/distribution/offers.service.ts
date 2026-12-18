@@ -117,6 +117,12 @@ export function schemeSummary(s: Pick<SchemeRow, 'type' | 'rules'>, skuName: (id
     const cut = Number(r.flat_amount) > 0 ? inr(Number(r.flat_amount)) : `${r.percent}%`;
     return `Cart value ≥ ${inr(Number(r.min_value || 0))} → ${cut} off.`;
   }
+  if (s.type === 'ANNOUNCEMENT') {
+    // No rule to describe — the office's own words, or nothing rather than a
+    // sentence we invented for it. The artwork carries the rest.
+    const note = typeof r.note === 'string' ? r.note.trim() : '';
+    return note || 'See the offer card.';
+  }
   return '—';
 }
 

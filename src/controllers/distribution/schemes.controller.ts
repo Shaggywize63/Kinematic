@@ -16,7 +16,10 @@ import {
 const schemeSchema = z.object({
   code: z.string().min(1).max(48),
   name: z.string().min(1),
-  type: z.enum(['QPS', 'SLAB_DISCOUNT', 'BXGY', 'VALUE_DISCOUNT']),
+  // ANNOUNCEMENT carries no rule: it is an offer card the office circulates
+  // (a launch, a price change, "stock available") that a rep shows a dealer.
+  // The engine has no case for it, so it is listed and never applied.
+  type: z.enum(['QPS', 'SLAB_DISCOUNT', 'BXGY', 'VALUE_DISCOUNT', 'ANNOUNCEMENT']),
   targeting: z.record(z.any()).default({}),
   rules: z.record(z.any()).default({}),
   priority: z.number().int().min(0).max(1000).default(100),

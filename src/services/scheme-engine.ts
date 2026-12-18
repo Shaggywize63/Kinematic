@@ -196,6 +196,11 @@ export async function applySchemes(
         appliedHere = { type: 'VALUE_DISCOUNT', cut, basis: pct > 0 ? `${pct}%` : `flat` };
         break;
       }
+      case 'ANNOUNCEMENT':
+        // An offer card with no rule — a launch, a price change, "stock
+        // available". It is listed for the rep and must never touch a price,
+        // so it leaves `appliedHere` null and is not logged against the order.
+        break;
     }
 
     if (appliedHere) {
