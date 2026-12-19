@@ -637,6 +637,13 @@ app.use('/oauth', oauthRoutes);
 // points clients at the authorization server so the OAuth flow can start.
 const mcpPublicBase = (req: express.Request) =>
   (process.env.API_PUBLIC_URL || '').replace(/\/+$/, '') || `${req.protocol}://${req.get('host')}`;
+// Meta Muse connector listing: domain-ownership file. Public, no auth; serves
+// only the token Meta issued (any other token 404s).
+const MUSE_CHALLENGE_TOKEN = 'e72cfc75030ebeac52237cc286098643c9978eaebae4faaceffefa77568ad6b8';
+app.get('/.well-known/muse-challenge/:token', (req, res) => {
+  if (req.params.token !== MUSE_CHALLENGE_TOKEN) return res.status(404).type('text/plain').send('Not found');
+  res.type('text/plain').send(`muse-challenge=${MUSE_CHALLENGE_TOKEN}`);
+});
 app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'],
   (req, res) => { res.json(protectedResourceMetadata(mcpPublicBase(req))); });
 app.post('/mcp',
