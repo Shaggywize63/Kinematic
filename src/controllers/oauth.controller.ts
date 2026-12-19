@@ -221,6 +221,23 @@ function sendHtml(res: Response, status: number, html: string) {
   res.send(html);
 }
 
+/**
+ * Send the login/consent page. Its form POSTs to /oauth/authorize, which 302s
+ * to the client's redirect_uri, and browsers apply the page's CSP form-action
+ * to that redirect, so the global `form-action 'self'` blocks sign-in. On this
+ * page only, add the origin of the redirect_uri (already checked against this
+ * client's registration); the rest of the CSP is unchanged.
+ */
+function sendConsent(res: Response, redirectUri: string, html: string) {
+  const csp = res.getHeader('Content-Security-Policy');
+  let origin = '';
+  try { origin = new URL(redirectUri).origin; } catch { /* leave CSP as-is */ }
+  if (typeof csp === 'string' && origin && origin !== 'null') {
+    res.setHeader('Content-Security-Policy', csp.replace("form-action 'self'", `form-action 'self' ${origin}`));
+  }
+  sendHtml(res, 200, html);
+}
+
 function errorHtml(base: string, message: string): string {
   return `<!doctype html><meta charset="utf-8"><title>Authorization error</title>` +
     `<div style="max-width:420px;margin:10vh auto;font:15px/1.5 system-ui;color:#0f172a;text-align:center">` +
@@ -266,7 +283,7 @@ export const authorize = asyncHandler<Request>(async (req, res) => {
     return redirectError(res, base, params.redirectUri, 'invalid_scope', params.state, 'No permitted scopes requested');
   }
 
-  sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes }));
+  sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes }));
 });
 
 // POST /oauth/authorize — verify credentials + consent, mint a code, redirect.
@@ -293,14 +310,14 @@ export const authorizeSubmit = asyncHandler<Request>(async (req, res) => {
     return redirectError(res, base, params.redirectUri, 'access_denied', params.state, 'User denied the request');
   }
   if (!email || !password) {
-    return sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes, error: 'Enter your email and password.' }));
+    return sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes, error: 'Enter your email and password.' }));
   }
 
   // Resolve which Supabase project this user belongs to, then authenticate there.
   const project = await resolveProjectForEmailAsync(email);
   if (!isKnownProject(project)) {
     logger.warn(`[OAuth] authorize: no known project for "${email}" (resolved "${project}")`);
-    return sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes, error: 'Invalid email or password.' }));
+    return sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes, error: 'Invalid email or password.' }));
   }
 
   let userId: string | null = null;
@@ -317,26 +334,26 @@ export const authorizeSubmit = asyncHandler<Request>(async (req, res) => {
     );
     if (error || !data?.user) {
       logger.warn(`[OAuth] authorize sign-in rejected: email="${email}" project="${project}" pwLen=${password.length} err="${error?.message || 'no user'}" status=${(error as { status?: number })?.status ?? ''}`);
-      return sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes, error: 'Invalid email or password.' }));
+      return sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes, error: 'Invalid email or password.' }));
     }
     userId = data.user.id;
   } catch (e: any) {
     logger.error(`[OAuth] signIn threw for "${email}" (project="${project}"): ${e?.message || e}`);
-    return sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes, error: 'Sign-in failed. Please try again.' }));
+    return sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes, error: 'Sign-in failed. Please try again.' }));
   }
 
   // Confirm the profile exists + is active in that project, and grab its org.
   const { data: profile } = await adminClientFor(project)
     .from('users').select('org_id, is_active').eq('id', userId).maybeSingle();
   if (!profile || profile.is_active === false) {
-    return sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes, error: 'This account is not active.' }));
+    return sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes, error: 'This account is not active.' }));
   }
 
   // AI-assistant entitlement (paid add-on). Gate token issuance so a non-entitled
   // tenant can't connect at all; requireOAuth enforces it again at the tool layer.
   if (!(await isMcpConnectorEnabled((profile.org_id as string) ?? null))) {
     logger.warn(`[OAuth] connector not enabled for org=${profile.org_id} (email="${email}", project=${project})`);
-    return sendHtml(res, 200, consentPage({ base, clientName: client.name, params, scopes, error: MCP_DISABLED_MESSAGE }));
+    return sendConsent(res, params.redirectUri, consentPage({ base, clientName: client.name, params, scopes, error: MCP_DISABLED_MESSAGE }));
   }
 
   const code = await createAuthCode({
